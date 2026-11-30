@@ -11,6 +11,25 @@ import (
 // configuration and runtime paths. The new product intentionally does not
 // discover or import configuration from any earlier product identity.
 func (b Backend) initialize() (map[string]any, error) {
+	settings, err := b.loadValidatedSettings()
+	if err != nil {
+		return nil, err
+	}
+	return b.initializeSettings(settings)
+}
+
+func (b Backend) loadValidatedSettings() (Settings, error) {
+	settings, err := LoadSettings(b.Root)
+	if err == nil {
+		err = ValidateSettings(&settings)
+	}
+	if err != nil {
+		return Settings{}, fmt.Errorf("initialize schema: %w", err)
+	}
+	return settings, nil
+}
+
+func (b Backend) initializeSettings(settings Settings) (map[string]any, error) {
 	for _, directory := range []string{
 		"/etc/config", "/etc/rule-bot-client", "/etc/rule-bot-client/credentials", "/etc/rule-bot-client/certs", "/etc/rule-bot-client/data", "/var/run/rule-bot-client", "/var/run/rule-bot-client/status", "/var/run/rule-bot-client/rpc",
 	} {
@@ -34,13 +53,6 @@ func (b Backend) initialize() (map[string]any, error) {
 		return nil, err
 	}
 
-	settings, err := LoadSettings(b.Root)
-	if err != nil {
-		return nil, err
-	}
-	if err := ValidateSettings(&settings); err != nil {
-		return nil, fmt.Errorf("initialize schema: %w", err)
-	}
 	if err := secureRuntimeData(b.Root, settings.Storage); err != nil {
 		return nil, fmt.Errorf("secure runtime data: %w", err)
 	}
@@ -112,6 +124,9 @@ func secureCredentialFiles(root string) error {
 			return err
 		}
 		for _, entry := range entries {
+			if isRollbackDir(entry) {
+				continue
+			}
 			if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
 				return fmt.Errorf("credential path %s contains a non-regular entry", logical)
 			}
@@ -167,7 +182,7 @@ func secureRuntimeData(root string, storage Storage) error {
 			return err
 		}
 	}
-	for _, name := range []string{"domains.txt", "rulebot-state.json"} {
+	for _, name := range activeDataNames {
 		logical := filepath.ToSlash(filepath.Join(dataDir, name))
 		if _, err := os.Lstat(rooted(root, logical)); errors.Is(err, os.ErrNotExist) {
 			continue

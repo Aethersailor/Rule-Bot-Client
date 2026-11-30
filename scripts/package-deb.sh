@@ -64,11 +64,25 @@ cat > "$root/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
 if [ "$1" = remove ] && command -v systemctl >/dev/null; then
-  systemctl disable --now rule-bot-client-update.timer || true
+  systemctl disable --now rule-bot-client-update.timer rule-bot-client.service || true
+  systemctl stop rule-bot-client-update.service || true
 fi
 exit 0
 EOF
 chmod 0755 "$root/DEBIAN/prerm"
+
+cat > "$root/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+case "$1" in
+  remove|purge)
+    if command -v systemctl >/dev/null; then
+      systemctl daemon-reload || true
+    fi
+    ;;
+esac
+EOF
+chmod 0755 "$root/DEBIAN/postrm"
 
 mkdir -p "$output_dir"
 dpkg-deb --root-owner-group --build "$root" "$output_dir/rule-bot-client_${version}_${arch}.deb"

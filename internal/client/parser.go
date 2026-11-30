@@ -14,7 +14,6 @@ const maxLogLineSize = 256 * 1024
 
 var (
 	errLineTooLong = errors.New("line exceeds configured limit")
-	payloadKey     = []byte(`"payload"`)
 	arrowMarker    = []byte(" --> ")
 	successMarker  = []byte(" match Match using ")
 	failureMarker  = []byte("(match Match/)")
@@ -22,15 +21,46 @@ var (
 )
 
 func parseLogLine(line []byte, includeFailed, includeSingleLabel bool) (string, bool, error) {
-	line = bytes.TrimSpace(line)
-	if len(line) < 2 || line[0] != '{' || line[len(line)-1] != '}' {
-		return "", false, errors.New("log line is not a JSON object")
+	// Mihomo normally writes this two-field object. Verify its whole shape before
+	// borrowing the payload; other layouts and JSON escapes use the decoder.
+	line = bytes.Trim(line, " \t\r\n")
+	if rest, ok := bytes.CutPrefix(line, []byte(`{"type":"`)); ok {
+		level, payload, ok := bytes.Cut(rest, []byte(`","payload":"`))
+		if ok && plainJSONString(level) {
+			if raw, ok := bytes.CutSuffix(payload, []byte(`"}`)); ok {
+				if plainJSONString(raw) {
+					return parseLogPayload(raw, includeFailed, includeSingleLabel)
+				}
+				if !bytes.ContainsRune(raw, '"') {
+					quoted := line[len(line)-len(payload)-1 : len(line)-1]
+					var decoded string
+					if err := json.Unmarshal(quoted, &decoded); err != nil {
+						return "", false, err
+					}
+					return parseLogPayload([]byte(decoded), includeFailed, includeSingleLabel)
+				}
+			}
+		}
 	}
-	payload, err := jsonStringField(line, payloadKey)
-	if err != nil {
+	var message struct {
+		Payload *string `json:"payload"`
+	}
+	if err := json.Unmarshal(line, &message); err != nil {
 		return "", false, err
 	}
-	return parseLogPayload(payload, includeFailed, includeSingleLabel)
+	if message.Payload == nil {
+		return "", false, errors.New("JSON payload field is missing or null")
+	}
+	return parseLogPayload([]byte(*message.Payload), includeFailed, includeSingleLabel)
+}
+
+func plainJSONString(value []byte) bool {
+	for _, c := range value {
+		if c < 0x20 || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 func parseLogPayload(payload []byte, includeFailed, includeSingleLabel bool) (string, bool, error) {
@@ -55,56 +85,6 @@ func parseLogPayload(payload []byte, includeFailed, includeSingleLabel bool) (st
 	}
 	domain, ok := normalizeDomain(host, includeSingleLabel)
 	return domain, ok, nil
-}
-
-func jsonStringField(line, key []byte) ([]byte, error) {
-	searchFrom := 0
-	for {
-		index := bytes.Index(line[searchFrom:], key)
-		if index < 0 {
-			return nil, errors.New("JSON payload field is missing")
-		}
-		index += searchFrom
-		position := index + len(key)
-		for position < len(line) && isJSONSpace(line[position]) {
-			position++
-		}
-		if position >= len(line) || line[position] != ':' {
-			searchFrom = index + len(key)
-			continue
-		}
-		position++
-		for position < len(line) && isJSONSpace(line[position]) {
-			position++
-		}
-		if position >= len(line) || line[position] != '"' {
-			return nil, errors.New("JSON payload field is not a string")
-		}
-
-		start := position + 1
-		escaped := false
-		for position = start; position < len(line); position++ {
-			switch line[position] {
-			case '\\':
-				escaped = true
-				position++
-			case '"':
-				if !escaped {
-					return line[start:position], nil
-				}
-				var decoded string
-				if err := json.Unmarshal(line[start-1:position+1], &decoded); err != nil {
-					return nil, errors.New("invalid escaped JSON payload")
-				}
-				return []byte(decoded), nil
-			}
-		}
-		return nil, errors.New("unterminated JSON payload string")
-	}
-}
-
-func isJSONSpace(char byte) bool {
-	return char == ' ' || char == '\t' || char == '\r' || char == '\n'
 }
 
 func readBoundedLine(reader *bufio.Reader, scratch *[]byte, limit int) ([]byte, error) {

@@ -10,7 +10,7 @@ const request_dir = `${runtime_dir}/rpc`;
 const allowed_actions = {
 	config: true, config_edit: true, status: true, probe: true, domains: true, export: true,
 	logs: true, backup: true, upgrade: true, update_status: true, update_check: true,
-	update_config: true, update_start: true, save: true, clear: true, restore: true, service: true
+	update_config: true, update_start: true, save: true, clear: true, restore: true, restore_upload: true, service: true
 };
 
 function invoke(action, args) {
@@ -90,6 +90,10 @@ const methods = {
 	restore: {
 		args: { archive: '' },
 		call: function(request) { return invoke('restore', { archive: request.args.archive }); }
+	},
+	restore_upload: {
+		args: { id: '' },
+		call: function(request) { return invoke('restore_upload', { id: request.args.id }); }
 	},
 	service: {
 		args: { action: '' },

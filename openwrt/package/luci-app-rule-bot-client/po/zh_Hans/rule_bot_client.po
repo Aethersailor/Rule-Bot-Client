@@ -459,3 +459,15 @@ msgstr "更新状态"
 
 msgid "Updates are checked against the latest stable GitHub Release. No OpenWrt package feed is used."
 msgstr "更新检查以 GitHub 最新稳定版 Release 为准，不使用 OpenWrt 软件源。"
+
+msgid "Backup exceeds 4 MiB"
+msgstr "备份文件超过 4 MiB"
+
+msgid "Upload failed"
+msgstr "上传失败"
+
+msgid "Previous page"
+msgstr "上一页"
+
+msgid "Next page"
+msgstr "下一页"

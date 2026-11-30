@@ -9,17 +9,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 )
 
 const maxExcludeFileSize = 1024 * 1024
 
 var domainLogKey = func() [32]byte {
 	var key [32]byte
-	if _, err := rand.Read(key[:]); err != nil {
-		panic(fmt.Sprintf("initialize privacy log key: %v", err))
-	}
+	rand.Read(key[:])
 	return key
 }()
 
@@ -29,35 +30,82 @@ func domainReference(domain string) string {
 	return hex.EncodeToString(digest.Sum(nil)[:6])
 }
 
-func prepareRuleBotDomain(raw string, cfg RuleBotConfig) (string, string, error) {
-	domain, ok := normalizeDomain(raw, true)
-	if !ok {
-		return "", "invalid_domain", nil
+type deliveryPolicy struct {
+	cfg   RuleBotPrivacyConfig
+	mu    sync.Mutex
+	info  os.FileInfo
+	rules *deliveryExclusions
+}
+
+type deliveryExclusions struct {
+	suffixes map[string]struct{}
+	// A bare output row cannot identify which child of this parent was observed.
+	partial map[string]string
+}
+
+func (p *deliveryPolicy) current(refreshFile bool) (*deliveryExclusions, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var info os.FileInfo
+	if p.cfg.ExcludeFile != "" {
+		var err error
+		info, err = os.Stat(p.cfg.ExcludeFile)
+		if err != nil {
+			return nil, fmt.Errorf("stat privacy.exclude_file: %w", err)
+		}
 	}
-	exclusions, err := loadRuleBotExclusions(cfg.Privacy)
+	if p.rules != nil && (info == nil || (!refreshFile && os.SameFile(info, p.info) &&
+		info.Size() == p.info.Size() && info.ModTime().Equal(p.info.ModTime()))) {
+		return p.rules, nil
+	}
+	suffixes, err := loadRuleBotExclusions(p.cfg)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	if isCNDomain(domain) {
-		return "", "ignored_cn", nil
+	if p.rules != nil && maps.Equal(suffixes, p.rules.suffixes) {
+		p.info = info
+		return p.rules, nil
 	}
-	if matchesDomainSuffix(domain, exclusions) {
-		return "", "excluded", nil
+	children := make(map[string][]string)
+	for suffix := range suffixes {
+		parent, ok := projectDomain(suffix, DomainModeRegistrableDomain)
+		if ok && parent != suffix {
+			children[parent] = append(children[parent], suffix)
+		}
 	}
-	if !cfg.Privacy.reduceToRegistrableDomain() {
-		return domain, "", nil
+	rules := &deliveryExclusions{suffixes: suffixes, partial: make(map[string]string, len(children))}
+	for parent, list := range children {
+		slices.Sort(list)
+		hash := sha256.Sum256([]byte(strings.Join(list, "\n")))
+		rules.partial[parent] = hex.EncodeToString(hash[:16])
 	}
-	registrable, ok := projectDomain(domain, DomainModeRegistrableDomain)
-	if !ok {
-		return "", "invalid_domain", nil
+	p.info, p.rules = info, rules
+	return rules, nil
+}
+
+// Check the actual source before projection. An old bare output row may have
+// been aggregated before the original source was available to this version.
+func (r *deliveryExclusions) candidate(raw, local string, cfg RuleBotPrivacyConfig, historical bool) (string, string) {
+	if isCNDomain(raw) || matchesDomainSuffix(raw, r.suffixes) {
+		return "", ""
 	}
-	if isCNDomain(registrable) {
-		return "", "ignored_cn", nil
+	domain := local
+	if cfg.reduceToRegistrableDomain() {
+		var ok bool
+		domain, ok = projectDomain(local, DomainModeRegistrableDomain)
+		if !ok {
+			return "", ""
+		}
 	}
-	if matchesDomainSuffix(registrable, exclusions) {
-		return "", "excluded", nil
+	if historical && raw == domain && r.partial[domain] != "" {
+		return "", ""
 	}
-	return registrable, "", nil
+	return domain, r.partial[domain]
+}
+
+func (r *deliveryExclusions) permits(domain, proof string) bool {
+	expected := r.partial[domain]
+	return !isCNDomain(domain) && !matchesDomainSuffix(domain, r.suffixes) && (expected == "" || proof == expected)
 }
 
 func isCNDomain(domain string) bool {
@@ -65,12 +113,16 @@ func isCNDomain(domain string) bool {
 }
 
 func matchesDomainSuffix(domain string, exclusions map[string]struct{}) bool {
-	for suffix := range exclusions {
-		if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
+	for {
+		if _, found := exclusions[domain]; found {
 			return true
 		}
+		_, parent, found := strings.Cut(domain, ".")
+		if !found {
+			return false
+		}
+		domain = parent
 	}
-	return false
 }
 
 func loadRuleBotExclusions(cfg RuleBotPrivacyConfig) (map[string]struct{}, error) {

@@ -95,7 +95,17 @@ func (b Backend) Dispatch(ctx context.Context, action string, payload []byte) (a
 		}
 		return b.service(request.Action)
 	case "backup":
-		return b.backup()
+		return b.backup(true)
+	case "backup_download":
+		return b.backup(false)
+	case "restore_upload":
+		var request struct {
+			ID string `json:"id"`
+		}
+		if err := decodeStrict(payload, &request); err != nil {
+			return nil, err
+		}
+		return b.restoreUpload(ctx, request.ID)
 	case "restore":
 		var request struct {
 			Archive string `json:"archive"`
@@ -222,7 +232,7 @@ func (b Backend) save(ctx context.Context, settings Settings) (response SaveResp
 	}
 	committed = true
 	settings, _ = LoadSettings(b.Root)
-	return SaveResponse{OK: true, Config: settingsForEditor(settings), Warnings: settings.Warnings}, nil
+	return SaveResponse{OK: true, Config: settingsForEditor(settings)}, nil
 }
 
 func settingsForRead(settings Settings) Settings {
@@ -359,9 +369,6 @@ func (b Backend) writeCredentials(existing Settings, settings *Settings) error {
 				return fmt.Errorf("clear source %q CA: %w", source.ID, err)
 			}
 		case strings.TrimSpace(source.CAPEM) != "":
-			if err := validateCAPEM(source.CAPEM); err != nil {
-				return fmt.Errorf("source %q CA: %w", source.ID, err)
-			}
 			if err := atomicWrite(caPath, []byte(strings.TrimSpace(source.CAPEM)+"\n"), 0o640); err != nil {
 				return err
 			}
@@ -376,8 +383,6 @@ func (b Backend) writeCredentials(existing Settings, settings *Settings) error {
 		}
 		source.Secret = ""
 		source.CAPEM = ""
-		source.SecretSet = regularNonempty(secretPath)
-		source.CASet = regularNonempty(caPath)
 	}
 	tokenPath := rooted(b.Root, ruleBotTokenPath())
 	switch {
@@ -669,37 +674,25 @@ func (b Backend) clear() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	output := rooted(b.Root, filepath.ToSlash(filepath.Join(dataDir, "domains.txt")))
-	state := rooted(b.Root, filepath.ToSlash(filepath.Join(dataDir, "rulebot-state.json")))
-	snapshots, err := snapshotFiles([]string{output, state})
-	if err != nil {
-		return nil, err
-	}
-	rollback := func() {
-		_ = restoreFiles(snapshots)
-		_ = secureRuntimeData(b.Root, settings.Storage)
-		_ = b.runService("start")
-	}
-	if err := b.runService("stop"); err != nil {
-		return nil, err
-	}
-	if err := atomicWrite(output, nil, 0o600); err != nil {
-		rollback()
-		return nil, err
-	}
-	if err := secureRuntimeWritable(b.Root, filepath.ToSlash(filepath.Join(dataDir, "domains.txt"))); err != nil {
-		rollback()
-		return nil, err
-	}
-	if err := os.Remove(state); err != nil && !errors.Is(err, os.ErrNotExist) {
-		rollback()
-		return nil, err
-	}
-	if settings.Enabled {
-		if err := b.runService("start"); err != nil {
-			rollback()
-			return nil, err
+	if err := b.withStoppedCollector(func(staged *stagedFiles, wasRunning bool) error {
+		for _, name := range activeDataNames {
+			if err := staged.take(rooted(b.Root, filepath.ToSlash(filepath.Join(dataDir, name)))); err != nil {
+				return err
+			}
 		}
+		output := filepath.ToSlash(filepath.Join(dataDir, "domains.txt"))
+		if err := atomicWrite(rooted(b.Root, output), nil, 0o600); err != nil {
+			return err
+		}
+		if err := secureRuntimeWritable(b.Root, output); err != nil {
+			return err
+		}
+		if wasRunning {
+			return b.runService("start")
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return map[string]any{"ok": true, "output_and_rulebot_state_cleared": true}, nil
 }

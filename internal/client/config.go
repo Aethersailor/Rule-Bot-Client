@@ -193,6 +193,9 @@ func (c Config) validateManagedPaths(configPath string) error {
 			writable,
 			configuredPath{name: "rule_bot.state_file", path: c.RuleBot.StateFile},
 			configuredPath{name: "Rule-Bot dedupe cache", path: ruleBotCache},
+			configuredPath{name: "Rule-Bot queue index", path: ruleBotCache + ".queued"},
+			configuredPath{name: "Rule-Bot receipts", path: c.RuleBot.StateFile + ".sent"},
+			configuredPath{name: "Rule-Bot eligible candidates", path: c.RuleBot.StateFile + ".eligible"},
 		)
 	}
 

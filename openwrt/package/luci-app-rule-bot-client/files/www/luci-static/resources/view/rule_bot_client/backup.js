@@ -24,12 +24,7 @@ return view.extend({
 		const restore = function() {
 			if (!file.files || !file.files[0]) { api.notifyError(new Error(_('Choose a backup archive first.'))); return; }
 			if (!confirm(_('Restore this Rule-Bot Client backup and reload the service?'))) return;
-			const reader = new FileReader();
-			reader.onload = function() {
-				const base64 = String(reader.result).split(',', 2)[1] || '';
-				api.restore(base64).then(function() { location.reload(); }).catch(api.notifyError);
-			};
-			reader.readAsDataURL(file.files[0]);
+			return api.restore(file.files[0]).then(function() { location.reload(); }).catch(api.notifyError);
 		};
 		return E('div', {}, [
 			E('h2', {}, _('Rule-Bot Client') + ' - ' + _('Backup and restore')),

@@ -5,27 +5,27 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:204 files/www/luci-static/resources/view/rule_bot_client/sources.js:206
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:210 files/www/luci-static/resources/view/rule_bot_client/sources.js:212
 msgid "Action"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:204
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:210
 msgid "Adapter"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:208 files/www/luci-static/resources/view/rule_bot_client/sources.js:68
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:214 files/www/luci-static/resources/view/rule_bot_client/sources.js:79
 msgid "Add target"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/backup.js:44
+#: files/www/luci-static/resources/view/rule_bot_client/backup.js:39
 msgid "After sysupgrade, reinstall the single matching package or run /etc/rule-bot-client/recover.sh. The script detects apk/opkg and architecture; it never runs automatically."
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:113
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:120
 msgid "An explicit secret overrides automatic discovery. Clear it to use automatic discovery again."
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:79
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:90
 msgid "An offline controller may be saved; Rule-Bot Client will reconnect independently."
 msgstr ""
 
@@ -33,7 +33,7 @@ msgstr ""
 msgid "Architecture"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:203
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:209
 msgid "Automatic adapters"
 msgstr ""
 
@@ -41,15 +41,19 @@ msgstr ""
 msgid "Automatic updates"
 msgstr ""
 
-#: files/usr/share/luci/menu.d/luci-app-rule-bot-client.json:1 files/www/luci-static/resources/view/rule_bot_client/backup.js:35
+#: files/usr/share/luci/menu.d/luci-app-rule-bot-client.json:1 files/www/luci-static/resources/view/rule_bot_client/backup.js:30
 msgid "Backup and restore"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/backup.js:37
+#: files/www/luci-static/resources/rule_bot_client/api.js:91
+msgid "Backup exceeds 4 MiB"
+msgstr ""
+
+#: files/www/luci-static/resources/view/rule_bot_client/backup.js:32
 msgid "Backups contain credentials. Store downloaded archives securely."
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/backup.js:36
+#: files/www/luci-static/resources/view/rule_bot_client/backup.js:31
 msgid "Backups include UCI, credentials, certificates, exclusion list, persistent data, Rule-Bot state, and recovery script. Runtime-generated config, automatically discovered adapter secrets, and status are excluded."
 msgstr ""
 
@@ -57,11 +61,11 @@ msgstr ""
 msgid "bytes"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:129 files/www/luci-static/resources/view/rule_bot_client/sources.js:59
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:135 files/www/luci-static/resources/view/rule_bot_client/sources.js:70
 msgid "CA already configured; leave empty to preserve"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:116 files/www/luci-static/resources/view/rule_bot_client/sources.js:141 files/www/luci-static/resources/view/rule_bot_client/sources.js:81 files/www/luci-static/resources/view/rule_bot_client/update.js:52
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:123 files/www/luci-static/resources/view/rule_bot_client/sources.js:147 files/www/luci-static/resources/view/rule_bot_client/sources.js:92 files/www/luci-static/resources/view/rule_bot_client/update.js:52
 msgid "Cancel"
 msgstr ""
 
@@ -77,15 +81,15 @@ msgstr ""
 msgid "Choose a backup archive first."
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/results.js:21
+#: files/www/luci-static/resources/view/rule_bot_client/results.js:36
 msgid "Clear domains and Rule-Bot state together? This cannot be undone."
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:137 files/www/luci-static/resources/view/rule_bot_client/sources.js:76
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:143 files/www/luci-static/resources/view/rule_bot_client/sources.js:87
 msgid "Clear existing CA"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:73
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:84
 msgid "Clear existing secret"
 msgstr ""
 
@@ -93,15 +97,15 @@ msgstr ""
 msgid "Clear existing token"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/results.js:31
+#: files/www/luci-static/resources/view/rule_bot_client/results.js:47
 msgid "Clear safely"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:112
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:119
 msgid "Clear secret override"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:41 files/www/luci-static/resources/view/rule_bot_client/sources.js:45
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:52 files/www/luci-static/resources/view/rule_bot_client/sources.js:56
 msgid "Close"
 msgstr ""
 
@@ -109,7 +113,7 @@ msgstr ""
 msgid "Collection and Rule-Bot"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/backup.js:38
+#: files/www/luci-static/resources/view/rule_bot_client/backup.js:33
 msgid "complete"
 msgstr ""
 
@@ -121,27 +125,27 @@ msgstr ""
 msgid "Completed"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/overview.js:17 files/www/luci-static/resources/view/rule_bot_client/sources.js:39
+#: files/www/luci-static/resources/view/rule_bot_client/overview.js:17 files/www/luci-static/resources/view/rule_bot_client/sources.js:50
 msgid "Connected"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:186 files/www/luci-static/resources/view/rule_bot_client/sources.js:72
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:188 files/www/luci-static/resources/view/rule_bot_client/sources.js:83
 msgid "Controller secret"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:110 files/www/luci-static/resources/view/rule_bot_client/sources.js:111
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:117 files/www/luci-static/resources/view/rule_bot_client/sources.js:118
 msgid "Controller secret override"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:206 files/www/luci-static/resources/view/rule_bot_client/sources.js:71
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:212 files/www/luci-static/resources/view/rule_bot_client/sources.js:82
 msgid "Controller URL"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/backup.js:18 files/www/luci-static/resources/view/rule_bot_client/backup.js:41
+#: files/www/luci-static/resources/view/rule_bot_client/backup.js:18 files/www/luci-static/resources/view/rule_bot_client/backup.js:36
 msgid "Create backup"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:114
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:121
 msgid "Credentials are stored with restricted permissions and are not returned by status or read-only RPC calls."
 msgstr ""
 
@@ -149,7 +153,7 @@ msgstr ""
 msgid "Current version"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:136 files/www/luci-static/resources/view/rule_bot_client/sources.js:75
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:142 files/www/luci-static/resources/view/rule_bot_client/sources.js:86
 msgid "Custom CA PEM"
 msgstr ""
 
@@ -157,11 +161,11 @@ msgstr ""
 msgid "Default is off to prevent historical bulk delivery."
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:174
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:178
 msgid "Delete"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:171
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:176
 msgid "Delete this target? Existing domains and Rule-Bot state will be kept."
 msgstr ""
 
@@ -169,15 +173,15 @@ msgstr ""
 msgid "Disabled"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/overview.js:17 files/www/luci-static/resources/view/rule_bot_client/sources.js:39
+#: files/www/luci-static/resources/view/rule_bot_client/overview.js:17
 msgid "Disconnected"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:204
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:210
 msgid "Discovery"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:206 files/www/luci-static/resources/view/rule_bot_client/sources.js:70
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:212 files/www/luci-static/resources/view/rule_bot_client/sources.js:81
 msgid "Display name"
 msgstr ""
 
@@ -185,7 +189,7 @@ msgstr ""
 msgid "Domain mode"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/results.js:30
+#: files/www/luci-static/resources/view/rule_bot_client/results.js:46
 msgid "Download"
 msgstr ""
 
@@ -193,11 +197,11 @@ msgstr ""
 msgid "Downloading"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:169 files/www/luci-static/resources/view/rule_bot_client/sources.js:68
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:174 files/www/luci-static/resources/view/rule_bot_client/sources.js:79
 msgid "Edit"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/overview.js:26 files/www/luci-static/resources/view/rule_bot_client/sources.js:204 files/www/luci-static/resources/view/rule_bot_client/sources.js:206 files/www/luci-static/resources/view/rule_bot_client/sources.js:69
+#: files/www/luci-static/resources/view/rule_bot_client/overview.js:26 files/www/luci-static/resources/view/rule_bot_client/sources.js:210 files/www/luci-static/resources/view/rule_bot_client/sources.js:212 files/www/luci-static/resources/view/rule_bot_client/sources.js:80
 msgid "Enabled"
 msgstr ""
 
@@ -237,7 +241,7 @@ msgstr ""
 msgid "Full hostname"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/backup.js:38
+#: files/www/luci-static/resources/view/rule_bot_client/backup.js:33
 msgid "incomplete"
 msgstr ""
 
@@ -265,7 +269,7 @@ msgstr ""
 msgid "Latest version"
 msgstr ""
 
-#: files/usr/share/luci/menu.d/luci-app-rule-bot-client.json:1 files/www/luci-static/resources/view/rule_bot_client/sources.js:201
+#: files/usr/share/luci/menu.d/luci-app-rule-bot-client.json:1 files/www/luci-static/resources/view/rule_bot_client/sources.js:207
 msgid "Listening targets"
 msgstr ""
 
@@ -277,7 +281,7 @@ msgstr ""
 msgid "Local collection only"
 msgstr ""
 
-#: files/usr/share/luci/menu.d/luci-app-rule-bot-client.json:1 files/www/luci-static/resources/view/rule_bot_client/results.js:25
+#: files/usr/share/luci/menu.d/luci-app-rule-bot-client.json:1 files/www/luci-static/resources/view/rule_bot_client/results.js:40
 msgid "Local results"
 msgstr ""
 
@@ -285,11 +289,15 @@ msgstr ""
 msgid "Logs and diagnostics"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:205
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:211
 msgid "Manual Mihomo controllers"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:135 files/www/luci-static/resources/view/rule_bot_client/sources.js:189
+#: files/www/luci-static/resources/view/rule_bot_client/results.js:31
+msgid "Next page"
+msgstr ""
+
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:141 files/www/luci-static/resources/view/rule_bot_client/sources.js:195
 msgid "Nikki TLS settings"
 msgstr ""
 
@@ -301,7 +309,7 @@ msgstr ""
 msgid "No logs"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:206
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:212
 msgid "No manual targets"
 msgstr ""
 
@@ -309,7 +317,7 @@ msgstr ""
 msgid "No runtime status yet"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:166
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:171
 msgid "No secret configured"
 msgstr ""
 
@@ -317,7 +325,7 @@ msgstr ""
 msgid "Not checked"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:202
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:208
 msgid "OpenClash, Nikki, and multiple manual controllers may be enabled in any combination."
 msgstr ""
 
@@ -341,7 +349,7 @@ msgstr ""
 msgid "Output"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:106
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:113
 msgid "Override configured; leave empty to preserve"
 msgstr ""
 
@@ -357,7 +365,7 @@ msgstr ""
 msgid "Package size"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:57
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:68
 msgid "Paste Controller secret"
 msgstr ""
 
@@ -365,7 +373,7 @@ msgstr ""
 msgid "Paste the complete endpoint including its non-root path."
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:74
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:85
 msgid "Paste the Controller secret directly. No separate secret file is required."
 msgstr ""
 
@@ -383,6 +391,10 @@ msgstr ""
 
 #: files/www/luci-static/resources/view/rule_bot_client/overview.js:93
 msgid "Persistent storage"
+msgstr ""
+
+#: files/www/luci-static/resources/view/rule_bot_client/results.js:30
+msgid "Previous page"
 msgstr ""
 
 #: files/www/luci-static/resources/view/rule_bot_client/overview.js:32
@@ -409,7 +421,7 @@ msgstr ""
 msgid "Restart"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/backup.js:42
+#: files/www/luci-static/resources/view/rule_bot_client/backup.js:37
 msgid "Restore backup"
 msgstr ""
 
@@ -425,7 +437,7 @@ msgstr ""
 msgid "Rolling back"
 msgstr ""
 
-#: files/usr/share/luci/menu.d/luci-app-rule-bot-client.json:1 files/www/luci-static/resources/view/rule_bot_client/backup.js:35 files/www/luci-static/resources/view/rule_bot_client/collection.js:61 files/www/luci-static/resources/view/rule_bot_client/diagnostics.js:12 files/www/luci-static/resources/view/rule_bot_client/overview.js:82 files/www/luci-static/resources/view/rule_bot_client/results.js:25 files/www/luci-static/resources/view/rule_bot_client/sources.js:201 files/www/luci-static/resources/view/rule_bot_client/update.js:81
+#: files/usr/share/luci/menu.d/luci-app-rule-bot-client.json:1 files/www/luci-static/resources/view/rule_bot_client/backup.js:30 files/www/luci-static/resources/view/rule_bot_client/collection.js:61 files/www/luci-static/resources/view/rule_bot_client/diagnostics.js:12 files/www/luci-static/resources/view/rule_bot_client/overview.js:82 files/www/luci-static/resources/view/rule_bot_client/results.js:40 files/www/luci-static/resources/view/rule_bot_client/sources.js:207 files/www/luci-static/resources/view/rule_bot_client/update.js:81
 msgid "Rule-Bot Client"
 msgstr ""
 
@@ -445,31 +457,31 @@ msgstr ""
 msgid "Sanitized status"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:122 files/www/luci-static/resources/view/rule_bot_client/sources.js:149 files/www/luci-static/resources/view/rule_bot_client/sources.js:97
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:104 files/www/luci-static/resources/view/rule_bot_client/sources.js:128 files/www/luci-static/resources/view/rule_bot_client/sources.js:154
 msgid "Save"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/collection.js:74 files/www/luci-static/resources/view/rule_bot_client/sources.js:209
+#: files/www/luci-static/resources/view/rule_bot_client/collection.js:74 files/www/luci-static/resources/view/rule_bot_client/sources.js:215
 msgid "Save and apply"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/results.js:12 files/www/luci-static/resources/view/rule_bot_client/results.js:27
+#: files/www/luci-static/resources/view/rule_bot_client/results.js:12 files/www/luci-static/resources/view/rule_bot_client/results.js:42
 msgid "Search"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/results.js:26
+#: files/www/luci-static/resources/view/rule_bot_client/results.js:41
 msgid "Search is bounded and reads only the fixed active output path."
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:206
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:212
 msgid "Secret"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:166
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:171
 msgid "Secret configured"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:57
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:68
 msgid "Secret configured; leave empty to preserve"
 msgstr ""
 
@@ -493,7 +505,7 @@ msgstr ""
 msgid "Service status"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:139 files/www/luci-static/resources/view/rule_bot_client/sources.js:78
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:145 files/www/luci-static/resources/view/rule_bot_client/sources.js:89
 msgid "Skip certificate verification"
 msgstr ""
 
@@ -517,7 +529,7 @@ msgstr ""
 msgid "Storage mode"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/backup.js:38
+#: files/www/luci-static/resources/view/rule_bot_client/backup.js:33
 msgid "sysupgrade keep.d"
 msgstr ""
 
@@ -533,7 +545,7 @@ msgstr ""
 msgid "Temporary storage"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:168 files/www/luci-static/resources/view/rule_bot_client/sources.js:184 files/www/luci-static/resources/view/rule_bot_client/sources.js:36 files/www/luci-static/resources/view/rule_bot_client/sources.js:38 files/www/luci-static/resources/view/rule_bot_client/sources.js:44
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:173 files/www/luci-static/resources/view/rule_bot_client/sources.js:186 files/www/luci-static/resources/view/rule_bot_client/sources.js:47 files/www/luci-static/resources/view/rule_bot_client/sources.js:49 files/www/luci-static/resources/view/rule_bot_client/sources.js:55
 msgid "Test connection"
 msgstr ""
 
@@ -541,11 +553,11 @@ msgstr ""
 msgid "The service may restart during installation. Configuration and collected data are preserved."
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:204
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:210
 msgid "TLS"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:138 files/www/luci-static/resources/view/rule_bot_client/sources.js:77
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:144 files/www/luci-static/resources/view/rule_bot_client/sources.js:88
 msgid "TLS server name"
 msgstr ""
 
@@ -561,7 +573,7 @@ msgstr ""
 msgid "Turning this off saves the setting and stops the service. Turning it on validates the configuration and starts the service; the choice persists across reboot."
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:194 files/www/luci-static/resources/view/rule_bot_client/update.js:64 files/www/luci-static/resources/view/rule_bot_client/update.js:66 files/www/luci-static/resources/view/rule_bot_client/update.js:67 files/www/luci-static/resources/view/rule_bot_client/update.js:68
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:200 files/www/luci-static/resources/view/rule_bot_client/update.js:64 files/www/luci-static/resources/view/rule_bot_client/update.js:66 files/www/luci-static/resources/view/rule_bot_client/update.js:67 files/www/luci-static/resources/view/rule_bot_client/update.js:68
 msgid "Unavailable"
 msgstr ""
 
@@ -589,15 +601,19 @@ msgstr ""
 msgid "Upgrade identity"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:106
+#: files/www/luci-static/resources/rule_bot_client/api.js:100
+msgid "Upload failed"
+msgstr ""
+
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:113
 msgid "Use automatically discovered secret"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:195
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:193
 msgid "Use Nikki TLS controller"
 msgstr ""
 
-#: files/www/luci-static/resources/view/rule_bot_client/sources.js:194
+#: files/www/luci-static/resources/view/rule_bot_client/sources.js:200
 msgid "Waiting"
 msgstr ""
 

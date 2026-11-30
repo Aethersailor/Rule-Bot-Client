@@ -1,5 +1,7 @@
 'use strict';
 'require rpc';
+'require fs';
+'require request';
 'require ui';
 'require baseclass';
 
@@ -8,9 +10,7 @@ const calls = {
 	status: rpc.declare({ object: 'luci.rule_bot_client', method: 'status' }),
 	probe: rpc.declare({ object: 'luci.rule_bot_client', method: 'probe', params: [ 'id' ] }),
 	domains: rpc.declare({ object: 'luci.rule_bot_client', method: 'domains', params: [ 'query', 'offset', 'limit' ] }),
-	export: rpc.declare({ object: 'luci.rule_bot_client', method: 'export' }),
 	logs: rpc.declare({ object: 'luci.rule_bot_client', method: 'logs' }),
-	backup: rpc.declare({ object: 'luci.rule_bot_client', method: 'backup' }),
 	upgrade: rpc.declare({ object: 'luci.rule_bot_client', method: 'upgrade' }),
 	updateStatus: rpc.declare({ object: 'luci.rule_bot_client', method: 'update_status' }),
 	updateCheck: rpc.declare({ object: 'luci.rule_bot_client', method: 'update_check' }),
@@ -18,7 +18,7 @@ const calls = {
 	updateStart: rpc.declare({ object: 'luci.rule_bot_client', method: 'update_start' }),
 	save: rpc.declare({ object: 'luci.rule_bot_client', method: 'save', params: [ 'payload' ] }),
 	clear: rpc.declare({ object: 'luci.rule_bot_client', method: 'clear', params: [ 'confirm' ] }),
-	restore: rpc.declare({ object: 'luci.rule_bot_client', method: 'restore', params: [ 'archive' ] }),
+	restoreUpload: rpc.declare({ object: 'luci.rule_bot_client', method: 'restore_upload', params: [ 'id' ] }),
 	service: rpc.declare({ object: 'luci.rule_bot_client', method: 'service', params: [ 'action' ] })
 };
 
@@ -76,9 +76,9 @@ return baseclass.extend({
 	status: function() { return checked(calls.status()); },
 	probe: function(id) { return checked(calls.probe(id)); },
 	domains: function(query, offset, limit) { return checked(calls.domains(query || '', offset || 0, limit || 100)); },
-	exportDomains: function() { return checked(calls.export()); },
+	exportDomains: function() { return checked(fs.exec_direct('/usr/libexec/rule-bot-client-openwrt', [ 'export' ], 'json')); },
 	logs: function() { return checked(calls.logs()); },
-	backup: function() { return checked(calls.backup()); },
+	backup: function() { return checked(fs.exec_direct('/usr/libexec/rule-bot-client-openwrt', [ 'backup_download' ], 'json')); },
 	upgrade: function() { return checked(calls.upgrade()); },
 	updateStatus: function() { return checked(calls.updateStatus()); },
 	updateCheck: function() { return checked(calls.updateCheck()); },
@@ -86,6 +86,19 @@ return baseclass.extend({
 	updateStart: function() { return checked(calls.updateStart()); },
 	save: function(payload) { return checked(calls.save(payload)); },
 	clear: function() { return checked(calls.clear('CLEAR')); },
-	restore: function(archive) { return checked(calls.restore(archive)); },
+	restore: async function(file) {
+		if (file.size > 4 * 1024 * 1024)
+			throw new Error(_('Backup exceeds 4 MiB'));
+		const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, '0')).join('');
+		const data = new FormData();
+		data.append('sessionid', rpc.getSessionID());
+		data.append('filename', '/var/run/rule-bot-client/rpc/restore-' + id + '.tgz');
+		data.append('filedata', file);
+		const response = await request.post(L.env.cgi_base + '/cgi-upload', data, { timeout: 0 });
+		const result = response.json();
+		if (!response.ok || result.failure || result.size !== file.size)
+			throw new Error(result.message || _('Upload failed'));
+		return checked(calls.restoreUpload(id));
+	},
 	service: function(action) { return checked(calls.service(action)); }
 });

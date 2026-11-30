@@ -32,11 +32,22 @@ return view.extend({
 		}).catch(api.notifyError);
 	},
 
+	saveSources: function(sources) {
+		const candidate = Object.assign({}, this.settings, { sources: sources });
+		return api.save(candidate).then(function() { ui.hideModal(); location.reload(); }).catch(api.notifyError);
+	},
+
+	saveSource: function(source, index) {
+		const sources = this.settings.sources.slice();
+		sources[index == null ? sources.length : index] = source;
+		return this.saveSources(sources);
+	},
+
 	probe: function(id) {
 		ui.showModal(_('Test connection'), [ E('p', { class: 'spinning' }, _('Test connection') + '...') ]);
 		return api.probe(id).then(function(result) {
 			ui.showModal(_('Test connection'), [
-				E('p', {}, result.ok ? _('Connected') : _('Disconnected')),
+				E('p', {}, _('Connected')),
 				E('pre', {}, JSON.stringify(result, null, 2)),
 				E('div', { class: 'right' }, E('button', { class: 'btn', click: ui.hideModal }, _('Close')))
 			]);
@@ -50,7 +61,7 @@ return view.extend({
 	showEditor: function(source, index) {
 		const current = clone(source || {
 			id: '', type: 'manual', enabled: true, name: '', url: 'http://192.168.1.2:9090',
-			secret: '', ca_pem: '', tls_server_name: '', insecure_skip_verify: false
+			tls_server_name: '', insecure_skip_verify: false
 		});
 		const name = E('input', { class: 'cbi-input-text', value: current.name || '' });
 		const url = E('input', { class: 'cbi-input-text', value: current.url || '' });
@@ -89,11 +100,7 @@ return view.extend({
 					current.clear_ca = clearCA.checked;
 					current.tls_server_name = serverName.value;
 					current.insecure_skip_verify = skip.checked;
-					if (index == null)
-						this.settings.sources.push(current);
-					else
-						this.settings.sources[index] = current;
-					return api.save(this.settings).then(function() { ui.hideModal(); location.reload(); }).catch(api.notifyError);
+					return this.saveSource(current, index);
 				}) }, _('Save'))
 			])
 		]);
@@ -117,8 +124,7 @@ return view.extend({
 				E('button', { class: 'btn cbi-button-positive important', click: ui.createHandlerFn(this, function() {
 					current.secret = secret.value;
 					current.clear_secret = clearSecret.checked;
-					this.settings.sources[index] = current;
-					return api.save(this.settings).then(function() { ui.hideModal(); location.reload(); }).catch(api.notifyError);
+					return this.saveSource(current, index);
 				}) }, _('Save'))
 			])
 		]);
@@ -144,8 +150,7 @@ return view.extend({
 					current.clear_ca = clearCA.checked;
 					current.tls_server_name = serverName.value;
 					current.insecure_skip_verify = skip.checked;
-					this.settings.sources[index] = current;
-					return api.save(this.settings).then(function() { ui.hideModal(); location.reload(); }).catch(api.notifyError);
+					return this.saveSource(current, index);
 				}) }, _('Save'))
 			])
 		]);
@@ -169,8 +174,7 @@ return view.extend({
 						E('button', { class: 'btn', click: ui.createHandlerFn(this, this.showEditor, source, index) }, _('Edit')), ' ',
 						E('button', { class: 'btn cbi-button-negative', click: ui.createHandlerFn(this, function() {
 							if (!confirm(_('Delete this target? Existing domains and Rule-Bot state will be kept.'))) return;
-							this.settings.sources.splice(index, 1);
-							return this.saveAll();
+							return this.saveSources(this.settings.sources.filter(function(_, i) { return i !== index; }));
 						}) }, _('Delete'))
 					])
 				]));
@@ -178,13 +182,15 @@ return view.extend({
 				const checkbox = E('input', { type: 'checkbox' });
 				checkbox.checked = !!source.enabled;
 				checkbox.addEventListener('change', function() { source.enabled = checkbox.checked; });
-				const preferTLS = E('input', { type: 'checkbox' });
-				preferTLS.checked = !!source.prefer_tls;
-				preferTLS.addEventListener('change', function() { source.prefer_tls = preferTLS.checked; });
+				let tls = '-';
 				const actions = [ E('button', { class: 'btn cbi-button-action', disabled: !source.enabled, click: ui.createHandlerFn(this, this.probe, source.id) }, _('Test connection')) ];
 				actions.push(' ');
 				actions.push(E('button', { class: 'btn', click: ui.createHandlerFn(this, this.showAdapterSecret, source, index) }, _('Controller secret')));
 				if (source.type === 'nikki') {
+					const preferTLS = E('input', { type: 'checkbox' });
+					preferTLS.checked = !!source.prefer_tls;
+					preferTLS.addEventListener('change', function() { source.prefer_tls = preferTLS.checked; });
+					tls = [ preferTLS, ' ', _('Use Nikki TLS controller') ];
 					actions.push(' ');
 					actions.push(E('button', { class: 'btn', click: ui.createHandlerFn(this, this.showNikkiTLS, source, index) }, _('Nikki TLS settings')));
 				}
@@ -192,7 +198,7 @@ return view.extend({
 					E('td', { class: 'td' }, checkbox),
 					E('td', { class: 'td' }, source.name),
 					E('td', { class: 'td' }, adapter.available ? (adapter.url || '-') : (adapter.error ? api.detailNode(_('Unavailable'), adapter.error) : _('Waiting'))),
-					E('td', { class: 'td' }, source.type === 'nikki' ? [ preferTLS, ' ', _('Use Nikki TLS controller') ] : '-'),
+					E('td', { class: 'td' }, tls),
 					E('td', { class: 'td' }, actions)
 				]));
 			}

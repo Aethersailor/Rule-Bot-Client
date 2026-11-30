@@ -37,7 +37,6 @@ jobs:
           pull_numbers=$(gh api --paginate --method GET "repos/$REPOSITORY/pulls" \
             -f state=open -f base="$BASE_BRANCH" -F per_page=100 \
             --jq '.[] | select(.user.login == "dependabot[bot]") | .number')
-          before_sha=$(gh api "repos/$REPOSITORY/git/ref/heads/$BASE_BRANCH" --jq '.object.sha')
           merged_files='[]'
           merged=0
           result=0

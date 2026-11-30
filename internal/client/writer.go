@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -31,7 +30,7 @@ func openOutput(path string, interval time.Duration, cachePath string) (*outputS
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, nil, fmt.Errorf("create output directory: %w", err)
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	file, err := openLockedOutput(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open output: %w", err)
 	}
@@ -43,11 +42,7 @@ func openOutput(path string, interval time.Duration, cachePath string) (*outputS
 		_ = file.Close()
 		return nil, nil, err
 	}
-	if err := lockFile(file); err != nil {
-		return fail(err)
-	}
 	if err := file.Chmod(0o600); err != nil {
-		_ = unlockFile(file)
 		return fail(fmt.Errorf("secure output permissions: %w", err))
 	}
 	if cachePath == "" {
@@ -55,17 +50,14 @@ func openOutput(path string, interval time.Duration, cachePath string) (*outputS
 	}
 	set, repairTail, err := loadExistingDomains(file, cachePath)
 	if err != nil {
-		_ = unlockFile(file)
 		return fail(err)
 	}
 	openedSet = set
 	if repairTail {
 		if _, err := file.WriteString("\n"); err != nil {
-			_ = unlockFile(file)
 			return fail(fmt.Errorf("repair output tail: %w", err))
 		}
 		if err := file.Sync(); err != nil {
-			_ = unlockFile(file)
 			return fail(fmt.Errorf("synchronize repaired output: %w", err))
 		}
 	}
@@ -77,7 +69,6 @@ func openOutput(path string, interval time.Duration, cachePath string) (*outputS
 	}
 	info, err := file.Stat()
 	if err != nil {
-		_ = unlockFile(file)
 		return fail(fmt.Errorf("stat output: %w", err))
 	}
 	store.durable.Store(info.Size())
@@ -126,41 +117,69 @@ func loadExistingDomains(file *os.File, cachePath string) (*fingerprintSet, bool
 	return set, repairTail, nil
 }
 
-func (s *outputStore) Run(domains <-chan string) error {
+type capturedDomain struct {
+	domain    string
+	newOutput bool
+	outgoing  string
+	proof     string
+}
+
+func (s *outputStore) Run(domains <-chan capturedDomain, eligible *eligibleLog) error {
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
+	flush := func() error {
+		if eligible != nil {
+			if err := eligible.sync(); err != nil {
+				return err
+			}
+		}
+		if err := s.flushAndSync(); err != nil {
+			return err
+		}
+		if eligible != nil {
+			eligible.size.Store(eligible.next)
+		}
+		return nil
+	}
 	for {
 		select {
-		case domain, open := <-domains:
+		case record, open := <-domains:
 			if !open {
-				return s.flushAndSync()
+				return flush()
 			}
-			if strings.ContainsAny(domain, "\r\n") {
-				return errors.New("refusing to write a domain containing a line break")
-			}
-			line := domain + "\n"
-			growth := int64(len(line))
-			if s.storageBudget < growth {
-				window := storageCheckWindow
-				if growth > window {
-					window = growth
+			if record.newOutput {
+				if err := s.write(record.domain); err != nil {
+					return err
 				}
-				if err := ensureStorageReserve(s.file.Name(), window); err != nil {
-					return fmt.Errorf("preserve output storage reserve: %w", err)
+			}
+			if record.outgoing != "" {
+				if err := eligible.append(record.outgoing, record.proof); err != nil {
+					return err
 				}
-				s.storageBudget = window
 			}
-			s.storageBudget -= growth
-			if _, err := s.buffered.WriteString(line); err != nil {
-				return fmt.Errorf("write output: %w", err)
-			}
-			s.dirty = true
 		case <-ticker.C:
-			if err := s.flushAndSync(); err != nil {
+			if err := flush(); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+func (s *outputStore) write(domain string) error {
+	line := domain + "\n"
+	growth := int64(len(line))
+	if s.storageBudget < growth {
+		if err := ensureStorageReserve(s.file.Name(), storageCheckWindow); err != nil {
+			return fmt.Errorf("preserve output storage reserve: %w", err)
+		}
+		s.storageBudget = storageCheckWindow
+	}
+	s.storageBudget -= growth
+	if _, err := s.buffered.WriteString(line); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
+	s.dirty = true
+	return nil
 }
 
 func (s *outputStore) flushAndSync() error {
@@ -187,7 +206,6 @@ func (s *outputStore) DurableSize() int64 {
 }
 
 func (s *outputStore) Close() error {
-	unlockErr := unlockFile(s.file)
 	closeErr := s.file.Close()
-	return errors.Join(unlockErr, closeErr, s.seen.Close())
+	return errors.Join(closeErr, s.seen.Close())
 }

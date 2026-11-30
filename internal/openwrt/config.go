@@ -88,9 +88,6 @@ func LoadSettings(root string) (Settings, error) {
 }
 
 func stringOption(section *UCISection, key, fallback string) string {
-	if section == nil {
-		return fallback
-	}
 	value := strings.TrimSpace(section.Options[key])
 	if value == "" {
 		return fallback
@@ -202,11 +199,7 @@ func ValidateSettings(settings *Settings) error {
 	for index := range settings.Sources {
 		source := &settings.Sources[index]
 		if source.ID == "" && source.Type == SourceManual {
-			id, err := newSourceID()
-			if err != nil {
-				return err
-			}
-			source.ID = id
+			source.ID = newSourceID()
 		}
 		if !sourceIDPattern.MatchString(source.ID) {
 			return fmt.Errorf("source %d has invalid stable ID", index)
@@ -364,12 +357,10 @@ func validateCAPEM(value string) error {
 	return nil
 }
 
-func newSourceID() (string, error) {
+func newSourceID() string {
 	buffer := make([]byte, 4)
-	if _, err := rand.Read(buffer); err != nil {
-		return "", fmt.Errorf("generate source ID: %w", err)
-	}
-	return "src_" + hex.EncodeToString(buffer), nil
+	rand.Read(buffer)
+	return "src_" + hex.EncodeToString(buffer)
 }
 
 func sourceSecretPath(id string) string { return "/etc/rule-bot-client/credentials/" + id + ".secret" }

@@ -88,7 +88,7 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 
 	var sender *ruleBotSender
 	if cfg.RuleBot.Enabled {
-		sender, err = openRuleBotSender(cfg.RuleBot, cfg.Output, store, ruleBotCachePath)
+		sender, err = openRuleBotSender(cfg.RuleBot, store, ruleBotCachePath)
 		if err != nil {
 			return fmt.Errorf("initialize Rule-Bot sender: %w", err)
 		}
@@ -105,11 +105,15 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	candidates := make(chan string, candidateQueueSize)
-	writes := make(chan string, writeQueueSize)
+	writes := make(chan capturedDomain, writeQueueSize)
 	writerResult := make(chan error, 1)
 	writerDone := make(chan struct{})
 	go func() {
-		err := store.Run(writes)
+		var eligible *eligibleLog
+		if sender != nil {
+			eligible = sender.eligible
+		}
+		err := store.Run(writes, eligible)
 		writerResult <- err
 		close(writerDone)
 	}()
@@ -128,8 +132,8 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		defer close(writes)
 		var processorErr error
 		defer func() { processorResult <- processorErr }()
-		for domain := range candidates {
-			domain, ok := projectDomain(domain, cfg.DomainMode)
+		for raw := range candidates {
+			domain, ok := projectDomain(raw, cfg.DomainMode)
 			if !ok {
 				continue
 			}
@@ -138,12 +142,22 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 				processorErr = fmt.Errorf("index captured domain: %w", err)
 				return
 			}
-			if !added {
+			record := capturedDomain{domain: domain, newOutput: added}
+			if sender != nil {
+				record.outgoing, record.proof, err = sender.capture(raw, domain)
+				if err != nil {
+					processorErr = err
+					return
+				}
+			}
+			if !added && record.outgoing == "" {
 				continue
 			}
-			reporter.acceptedDomain()
+			if added {
+				reporter.acceptedDomain()
+			}
 			select {
-			case writes <- domain:
+			case writes <- record:
 			case <-writerDone:
 				return
 			}
@@ -209,6 +223,11 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	}
 	if fatal != nil {
 		return fatal
+	}
+	if sender != nil {
+		if err := sender.checkpoint(true); err != nil {
+			return err
+		}
 	}
 	logger.Printf("INFO stopped")
 	return nil

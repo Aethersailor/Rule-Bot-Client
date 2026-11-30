@@ -82,7 +82,7 @@ func readPayload(root string, args []string, stdin io.Reader) ([]byte, error) {
 
 func actionRequiresPayload(action string) bool {
 	switch action {
-	case "save", "probe", "domains", "clear", "service", "restore", "update_config":
+	case "save", "probe", "domains", "clear", "service", "restore", "restore_upload", "update_config":
 		return true
 	default:
 		return false

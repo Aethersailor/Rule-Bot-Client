@@ -88,9 +88,6 @@ func newStatusReporter(cfg Config, store *outputStore, existingDomains int) *sta
 }
 
 func (r *statusReporter) run(done <-chan struct{}) {
-	if r == nil {
-		return
-	}
 	r.write()
 	ticker := time.NewTicker(runtimeStatusRefreshInterval)
 	defer ticker.Stop()
@@ -109,9 +106,6 @@ func (r *statusReporter) run(done <-chan struct{}) {
 }
 
 func (r *statusReporter) markDirty() {
-	if r == nil {
-		return
-	}
 	select {
 	case r.dirty <- struct{}{}:
 	default:
@@ -172,9 +166,6 @@ func (r *statusReporter) acceptedDomain() {
 }
 
 func (r *statusReporter) refreshStorage() {
-	if r == nil {
-		return
-	}
 	r.mutex.Lock()
 	r.status.Output.Bytes = r.store.durable.Load()
 	if r.status.RuleBot.Enabled && r.stateFile != "" {
@@ -182,6 +173,12 @@ func (r *statusReporter) refreshStorage() {
 			r.status.RuleBot.Offset = state.Offset
 			r.status.RuleBot.Pending = len(state.Pending)
 			r.status.RuleBot.UnscannedBytes = max(0, r.status.Output.Bytes-state.Offset)
+			if state.Version == ruleBotStateVersion {
+				r.status.RuleBot.UnscannedBytes = 0
+				if info, err := os.Stat(r.stateFile + ".eligible"); err == nil {
+					r.status.RuleBot.UnscannedBytes = max(0, info.Size()-state.EligibleOffset)
+				}
+			}
 			r.status.RuleBot.NextRetryAt = time.Time{}
 			for _, pending := range state.Pending {
 				if r.status.RuleBot.NextRetryAt.IsZero() || pending.NextAttempt.Before(r.status.RuleBot.NextRetryAt) {
@@ -194,9 +191,6 @@ func (r *statusReporter) refreshStorage() {
 }
 
 func (r *statusReporter) write() {
-	if r == nil {
-		return
-	}
 	r.mutex.Lock()
 	r.status.UpdatedAt = time.Now().UTC()
 	data, err := json.Marshal(r.status)

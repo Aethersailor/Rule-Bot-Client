@@ -97,9 +97,8 @@ type ServiceStatus struct {
 }
 
 type SaveResponse struct {
-	OK       bool     `json:"ok"`
-	Config   Settings `json:"config"`
-	Warnings []string `json:"warnings,omitempty"`
+	OK     bool     `json:"ok"`
+	Config Settings `json:"config"`
 }
 
 func DefaultSettings() Settings {

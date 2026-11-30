@@ -188,9 +188,6 @@ func (c UCIConfig) section(sectionType, name string) *UCISection {
 }
 
 func boolOption(section *UCISection, key string, fallback bool) bool {
-	if section == nil {
-		return fallback
-	}
 	value, exists := section.Options[key]
 	if !exists {
 		return fallback
@@ -206,9 +203,6 @@ func boolOption(section *UCISection, key string, fallback bool) bool {
 }
 
 func intOption(section *UCISection, key string) int {
-	if section == nil {
-		return 0
-	}
 	value, _ := strconv.Atoi(strings.TrimSpace(section.Options[key]))
 	return value
 }

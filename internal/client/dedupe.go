@@ -39,10 +39,25 @@ func newFingerprintSet(cachePath string) *fingerprintSet {
 	}
 }
 
-func (s *fingerprintSet) Add(domain string) (bool, error) {
+func domainFingerprint(domain string) fingerprint {
 	sum := sha256.Sum256([]byte(domain))
-	var key fingerprint
-	copy(key[:], sum[:len(key)])
+	return fingerprint(sum[:16])
+}
+
+func (s *fingerprintSet) contains(key fingerprint) (bool, error) {
+	if s.table != nil {
+		found, _, err := s.table.lookup(key)
+		return found, err
+	}
+	_, found := s.entries[key]
+	return found, nil
+}
+
+func (s *fingerprintSet) Add(domain string) (bool, error) {
+	return s.addKey(domainFingerprint(domain))
+}
+
+func (s *fingerprintSet) addKey(key fingerprint) (bool, error) {
 	if s.table != nil {
 		return s.table.add(key)
 	}

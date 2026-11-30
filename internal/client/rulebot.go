@@ -1,7 +1,6 @@
 package client
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -22,7 +21,7 @@ import (
 )
 
 const (
-	ruleBotStateVersion  = 2
+	ruleBotStateVersion  = 3
 	maxRuleBotPending    = 1024
 	maxRuleBotStateBytes = 256 * 1024
 )
@@ -37,14 +36,19 @@ var terminalRuleBotStatuses = map[string]struct{}{
 }
 
 type ruleBotState struct {
-	Version    int              `json:"version"`
-	Offset     int64            `json:"offset"`
-	Pending    []ruleBotPending `json:"pending,omitempty"`
-	PauseUntil time.Time        `json:"pause_until,omitzero"`
+	Version        int              `json:"version"`
+	Offset         int64            `json:"offset"`
+	CaptureClosed  bool             `json:"capture_closed,omitempty"`
+	EligibleOffset int64            `json:"eligible_offset,omitempty"`
+	SentBytes      int64            `json:"sent_bytes,omitempty"`
+	Pending        []ruleBotPending `json:"pending,omitempty"`
+	PauseUntil     time.Time        `json:"pause_until,omitzero"`
 }
 
-// Retry entries reference the append-only output instead of duplicating domains.
+// V3 retry entries reference the eligible journal. V1/V2 used the local output.
 type ruleBotPending struct {
+	domain      string
+	proof       string
 	Offset      int64         `json:"offset"`
 	NextAttempt time.Time     `json:"next_attempt"`
 	Delay       time.Duration `json:"delay"`
@@ -75,14 +79,17 @@ func (e *ruleBotDeliveryError) Error() string {
 }
 
 type ruleBotSender struct {
-	config     RuleBotConfig
-	store      *outputStore
-	file       *os.File
-	client     *http.Client
-	delivered  *fingerprintSet
-	offset     int64
-	pending    []ruleBotPending
-	pauseUntil time.Time
+	config         RuleBotConfig
+	store          *outputStore
+	client         *http.Client
+	queueIndex     *fingerprintSet
+	queueRules     *deliveryExclusions
+	history        *deliveryHistory
+	eligible       *eligibleLog
+	policy         *deliveryPolicy
+	eligibleOffset int64
+	pending        []ruleBotPending
+	pauseUntil     time.Time
 }
 
 func resolveRuleBotToken(cfg RuleBotConfig) (string, error) {
@@ -122,77 +129,85 @@ func resolveRuleBotToken(cfg RuleBotConfig) (string, error) {
 	return token, nil
 }
 
-func openRuleBotSender(cfg RuleBotConfig, outputPath string, store *outputStore, cachePath string) (*ruleBotSender, error) {
+func openRuleBotSender(cfg RuleBotConfig, store *outputStore, cachePath string) (*ruleBotSender, error) {
 	if _, err := resolveRuleBotToken(cfg); err != nil {
 		return nil, err
 	}
-	if _, err := loadRuleBotExclusions(cfg.Privacy); err != nil {
-		return nil, err
-	}
-	file, err := os.Open(outputPath)
+	policy := &deliveryPolicy{cfg: cfg.Privacy}
+	rules, err := policy.current(false)
 	if err != nil {
-		return nil, fmt.Errorf("open output for Rule-Bot delivery: %w", err)
-	}
-	fail := func(err error) (*ruleBotSender, error) {
-		_ = file.Close()
 		return nil, err
 	}
-
 	state, exists, err := loadRuleBotState(cfg.StateFile)
 	if err != nil {
-		return fail(err)
+		return nil, err
 	}
 	durable := store.DurableSize()
 	if exists && state.Offset > durable {
-		return fail(fmt.Errorf("Rule-Bot state offset %d exceeds output size %d", state.Offset, durable))
+		return nil, fmt.Errorf("Rule-Bot state offset %d exceeds output size %d", state.Offset, durable)
 	}
-	if exists && state.Offset > 0 {
-		var previous [1]byte
-		if _, err := file.ReadAt(previous[:], state.Offset-1); err != nil {
-			return fail(fmt.Errorf("validate Rule-Bot state offset: %w", err))
-		}
-		if previous[0] != '\n' {
-			return fail(errors.New("Rule-Bot state offset is not on a line boundary"))
-		}
+	if err := os.MkdirAll(filepath.Dir(cfg.StateFile), 0o750); err != nil {
+		return nil, err
 	}
-	if !exists {
-		state = ruleBotState{Version: ruleBotStateVersion}
-		if !cfg.SendExisting {
-			state.Offset = durable
-		}
-		if err := writeRuleBotState(cfg.StateFile, state); err != nil {
-			return fail(err)
-		}
+	if !exists && !cfg.SendExisting {
+		state.Offset = durable
 	}
-	for _, pending := range state.Pending {
-		if pending.Offset > 0 {
-			var previous [1]byte
-			if _, err := file.ReadAt(previous[:], pending.Offset-1); err != nil || previous[0] != '\n' {
-				return fail(errors.New("Rule-Bot pending offset is not on a line boundary"))
-			}
-		}
-		if _, _, ready, err := readDurableDomain(file, pending.Offset, state.Offset); err != nil || !ready {
-			return fail(errors.New("Rule-Bot pending offset does not reference a complete domain"))
-		}
+	eligible, err := openEligibleLog(cfg.StateFile+".eligible", state.Version < ruleBotStateVersion)
+	if err != nil {
+		return nil, err
 	}
 	if cachePath == "" {
 		cachePath = cfg.StateFile + ".dedupe-cache"
 	}
-	delivered, err := loadDeliveredRuleBotDomains(file, state.Offset, cfg, cachePath)
+	history, err := openDeliveryHistory(cfg.StateFile+".sent", cachePath, state.SentBytes)
 	if err != nil {
-		return fail(err)
+		_ = eligible.file.Close()
+		return nil, err
 	}
-
+	index := newFingerprintSet(cachePath + ".queued")
+	failHistory := func(err error) (*ruleBotSender, error) {
+		_ = eligible.file.Close()
+		_ = history.close()
+		_ = index.Close()
+		return nil, err
+	}
+	if state.Version != ruleBotStateVersion {
+		if err := migrateRuleBotState(store.file, durable, &state, eligible, history, rules, cfg.Privacy, index); err != nil {
+			return failHistory(err)
+		}
+	}
+	if err := eligible.resume(&state, index, rules); err != nil {
+		return failHistory(err)
+	}
+	if state.CaptureClosed && state.Offset < durable {
+		if err := enqueueHistoricalOutput(store.file, state.Offset, durable, eligible, history, rules, cfg.Privacy, index); err != nil {
+			return failHistory(err)
+		}
+		if err := eligible.sync(); err != nil {
+			return failHistory(err)
+		}
+		eligible.size.Store(eligible.next)
+	}
+	// Only a completed shutdown proves which bare rows were collected later
+	// with delivery disabled. After a crash, recover authorized queued records.
+	state.CaptureClosed = false
+	state.Offset = durable
+	if err := writeRuleBotState(cfg.StateFile, state); err != nil {
+		return failHistory(err)
+	}
 	transport, err := buildRuleBotTransport(cfg)
 	if err != nil {
-		_ = delivered.Close()
-		return fail(err)
+		return failHistory(err)
 	}
 	return &ruleBotSender{
-		config:    cfg,
-		store:     store,
-		file:      file,
-		delivered: delivered,
+		config:         cfg,
+		store:          store,
+		queueIndex:     index,
+		queueRules:     rules,
+		history:        history,
+		eligible:       eligible,
+		policy:         policy,
+		eligibleOffset: state.EligibleOffset,
 		client: &http.Client{
 			Transport: transport,
 			Timeout:   30 * time.Second,
@@ -200,7 +215,6 @@ func openRuleBotSender(cfg RuleBotConfig, outputPath string, store *outputStore,
 				return http.ErrUseLastResponse
 			},
 		},
-		offset:     state.Offset,
 		pending:    state.Pending,
 		pauseUntil: state.PauseUntil,
 	}, nil
@@ -236,42 +250,47 @@ func buildRuleBotTransport(cfg RuleBotConfig) (*http.Transport, error) {
 	}, nil
 }
 
-func loadDeliveredRuleBotDomains(file *os.File, offset int64, cfg RuleBotConfig, cachePath string) (*fingerprintSet, error) {
-	delivered := newFingerprintSet(cachePath)
-	fail := func(err error) (*fingerprintSet, error) {
-		_ = delivered.Close()
-		return nil, err
-	}
-	historical := cfg
-	historical.Privacy.ExcludeSuffixes = nil
-	historical.Privacy.ExcludeFile = ""
-	for current := int64(0); current < offset; {
-		raw, next, ready, err := readDurableDomain(file, current, offset)
-		if err != nil {
-			return fail(fmt.Errorf("load delivered Rule-Bot domains: %w", err))
-		}
-		if !ready {
-			return fail(errors.New("load delivered Rule-Bot domains: incomplete state boundary"))
-		}
-		domain, _, err := prepareRuleBotDomain(raw, historical)
-		if err != nil {
-			return fail(err)
-		}
-		if domain != "" {
-			if _, err := delivered.Add(domain); err != nil {
-				return fail(fmt.Errorf("index delivered Rule-Bot domain: %w", err))
-			}
-		}
-		current = next
-	}
-	return delivered, nil
+func (s *ruleBotSender) checkpoint(closed bool) error {
+	return writeRuleBotState(s.config.StateFile, ruleBotState{
+		Version: ruleBotStateVersion, Offset: s.store.DurableSize(), CaptureClosed: closed,
+		EligibleOffset: s.eligibleOffset, SentBytes: s.history.bytes, Pending: s.pending, PauseUntil: s.pauseUntil,
+	})
 }
 
 func (s *ruleBotSender) Close() error {
 	if transport, ok := s.client.Transport.(*http.Transport); ok {
 		transport.CloseIdleConnections()
 	}
-	return errors.Join(s.file.Close(), s.delivered.Close())
+	return errors.Join(s.eligible.file.Close(), s.history.close(), s.queueIndex.Close())
+}
+
+// Only the capture processor calls this method. Renew the admission index
+// when the rules change so a newly allowed observation can re-enter the queue.
+func (s *ruleBotSender) capture(raw, local string) (string, string, error) {
+	rules, err := s.policy.current(false)
+	if err != nil {
+		return "", "", err
+	}
+	if s.queueRules != rules {
+		if err := s.queueIndex.Close(); err != nil {
+			return "", "", err
+		}
+		s.queueIndex = newFingerprintSet(s.queueIndex.cachePath)
+		s.queueRules = rules
+	}
+	domain, proof := rules.candidate(raw, local, s.config.Privacy, false)
+	if domain == "" {
+		return "", "", nil
+	}
+	queued, err := s.queueIndex.Add(domain)
+	if err != nil || !queued {
+		return "", "", err
+	}
+	sent, err := s.history.contains(domain)
+	if err != nil || sent {
+		return "", "", err
+	}
+	return domain, proof, nil
 }
 
 func (s *ruleBotSender) Run(ctx context.Context, logger *log.Logger) error {
@@ -287,8 +306,8 @@ func (s *ruleBotSender) Run(ctx context.Context, logger *log.Logger) error {
 			}
 			continue
 		}
-		durable := s.store.DurableSize()
-		fresh := s.offset < durable && len(s.pending) < maxRuleBotPending
+		eligibleSize := s.eligible.size.Load()
+		fresh := s.eligibleOffset < eligibleSize && len(s.pending) < maxRuleBotPending
 		retryIndex := -1
 		wait := 250 * time.Millisecond
 		for index, pending := range s.pending {
@@ -307,38 +326,36 @@ func (s *ruleBotSender) Run(ctx context.Context, logger *log.Logger) error {
 			continue
 		}
 		retrying := retryIndex >= 0 && (!fresh || retryTurn)
-		offset := s.offset
+		offset := s.eligibleOffset
 		if retrying {
 			offset = s.pending[retryIndex].Offset
 		}
-		rawDomain, nextOffset, ready, err := readDurableDomain(s.file, offset, durable)
+		domain, proof, nextOffset, err := readDeliveryRecord(s.eligible.file, offset, eligibleSize, true)
 		if err != nil {
 			return err
 		}
-		if !ready {
-			if !waitForRuleBot(ctx, 100*time.Millisecond) {
-				return nil
-			}
-			continue
-		}
-		domain, localStatus, err := prepareRuleBotDomain(rawDomain, s.config)
+		rules, err := s.policy.current(true)
 		if err != nil {
 			return fmt.Errorf("apply Rule-Bot privacy policy: %w", err)
 		}
-		if domain == "" {
-			logger.Printf("INFO rule_bot domain_ref=%s local_status=%s", domainReference(rawDomain), localStatus)
-		} else if !retrying {
-			added, err := s.delivered.Add(domain)
+		send := rules.permits(domain, proof)
+		if send {
+			alreadySent, err := s.history.contains(domain)
 			if err != nil {
-				return fmt.Errorf("index delivered Rule-Bot domain: %w", err)
+				return err
 			}
-			if !added {
-				logger.Printf("INFO rule_bot domain_ref=%s local_status=duplicate_registrable_domain", domainReference(domain))
-				domain = ""
+			send = !alreadySent
+		}
+		if send && !retrying {
+			for _, item := range s.pending {
+				if item.domain == domain && rules.permits(domain, item.proof) {
+					send = false
+					break
+				}
 			}
 		}
 		var deliveryErr error
-		if domain != "" {
+		if send {
 			deliveryErr = s.attempt(ctx, logger, domain)
 		}
 		if ctx.Err() != nil {
@@ -349,14 +366,7 @@ func (s *ruleBotSender) Run(ctx context.Context, logger *log.Logger) error {
 			if retrying {
 				delay = s.pending[retryIndex].Delay * 2
 			}
-			if delay <= 0 {
-				delay = 2 * time.Second
-			}
-			maxDelay := s.config.Retry.MaxDelay.Value()
-			if maxDelay <= 0 {
-				maxDelay = 5 * time.Minute
-			}
-			maxDelay = min(maxDelay, 24*time.Hour)
+			maxDelay := min(s.config.Retry.MaxDelay.Value(), 24*time.Hour)
 			delay = min(delay, maxDelay)
 			retryIn := jitter(delay)
 			var failure *ruleBotDeliveryError
@@ -371,24 +381,29 @@ func (s *ruleBotSender) Run(ctx context.Context, logger *log.Logger) error {
 					s.pauseUntil = time.Now().Add(retryIn)
 				}
 			}
-			pending := ruleBotPending{Offset: offset, NextAttempt: time.Now().UTC().Add(retryIn), Delay: delay}
+			pending := ruleBotPending{Offset: offset, domain: domain, proof: proof, NextAttempt: time.Now().UTC().Add(retryIn), Delay: delay}
 			if retrying {
 				s.pending[retryIndex] = pending
 			} else {
 				s.pending = append(s.pending, pending)
 			}
 			logger.Printf("INFO rule_bot domain_ref=%s deferred=true retry_in=%s pending=%d", domainReference(domain), retryIn.Round(time.Millisecond), len(s.pending))
-		} else if retrying {
-			s.pending = append(s.pending[:retryIndex], s.pending[retryIndex+1:]...)
+		} else {
+			if send {
+				if err := s.history.record(domain, true); err != nil {
+					return err
+				}
+			}
+			if retrying {
+				s.pending = append(s.pending[:retryIndex], s.pending[retryIndex+1:]...)
+			}
 		}
-		if retrying {
-			nextOffset = s.offset
+		if !retrying {
+			s.eligibleOffset = nextOffset
 		}
-		state := ruleBotState{Version: ruleBotStateVersion, Offset: nextOffset, Pending: s.pending, PauseUntil: s.pauseUntil}
-		if err := writeRuleBotState(s.config.StateFile, state); err != nil {
+		if err := s.checkpoint(false); err != nil {
 			return err
 		}
-		s.offset = nextOffset
 		retryTurn = !retrying
 	}
 }
@@ -513,25 +528,6 @@ func ruleBotStatusCodeMatches(status string, statusCode int) bool {
 	}
 }
 
-func readDurableDomain(file *os.File, offset, durable int64) (string, int64, bool, error) {
-	if durable <= offset {
-		return "", offset, false, nil
-	}
-	reader := bufio.NewReaderSize(io.NewSectionReader(file, offset, durable-offset), 512)
-	line, err := reader.ReadString('\n')
-	if errors.Is(err, io.EOF) {
-		return "", offset, false, nil
-	}
-	if err != nil {
-		return "", offset, false, fmt.Errorf("read durable output: %w", err)
-	}
-	domain, ok := normalizeDomain(strings.TrimSuffix(line, "\n"), true)
-	if !ok {
-		return "", offset, false, errors.New("durable output contains an invalid domain")
-	}
-	return domain, offset + int64(len(line)), true, nil
-}
-
 func loadRuleBotState(path string) (ruleBotState, bool, error) {
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -558,12 +554,16 @@ func loadRuleBotState(path string) (ruleBotState, bool, error) {
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return ruleBotState{}, false, errors.New("decode Rule-Bot state: trailing data")
 	}
-	if (state.Version != 1 && state.Version != ruleBotStateVersion) || state.Offset < 0 || len(state.Pending) > maxRuleBotPending || (state.Version == 1 && len(state.Pending) != 0) {
+	if (state.Version < 1 || state.Version > ruleBotStateVersion) || state.Offset < 0 || state.EligibleOffset < 0 || state.SentBytes < 0 || state.SentBytes%16 != 0 || len(state.Pending) > maxRuleBotPending || (state.Version == 1 && len(state.Pending) != 0) {
 		return ruleBotState{}, false, errors.New("invalid Rule-Bot state")
+	}
+	limit := state.Offset
+	if state.Version == ruleBotStateVersion {
+		limit = state.EligibleOffset
 	}
 	seen := make(map[int64]bool, len(state.Pending))
 	for _, pending := range state.Pending {
-		if pending.Offset < 0 || pending.Offset >= state.Offset || pending.Delay <= 0 || pending.Delay > 24*time.Hour || pending.NextAttempt.IsZero() || seen[pending.Offset] {
+		if pending.Offset < 0 || pending.Offset >= limit || pending.Delay <= 0 || pending.Delay > 24*time.Hour || pending.NextAttempt.IsZero() || seen[pending.Offset] {
 			return ruleBotState{}, false, errors.New("invalid Rule-Bot pending retry")
 		}
 		seen[pending.Offset] = true

@@ -29,8 +29,13 @@ type parsedBackup struct {
 }
 
 const backupConfigEntry = "etc/config/rule_bot_client"
+const checkpointName = "rulebot-state.json"
 
-func (b Backend) backup() (map[string]any, error) {
+// The collector publishes the checkpoint after flushing the files it indexes.
+// Copy it first so the archived files contain at least the committed prefixes.
+var activeDataNames = []string{checkpointName, "domains.txt", checkpointName + ".sent", checkpointName + ".eligible"}
+
+func (b Backend) backup(legacyRPC bool) (map[string]any, error) {
 	if _, err := os.Stat(rooted(b.Root, "/"+backupConfigEntry)); err != nil {
 		return nil, err
 	}
@@ -38,7 +43,7 @@ func (b Backend) backup() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if base64.StdEncoding.EncodedLen(len(archive))+len(`{"archive":""}`) > maxRPCRequestBytes {
+	if legacyRPC && base64.StdEncoding.EncodedLen(len(archive))+len(`{"archive":""}`) > maxRPCRequestBytes {
 		return nil, errors.New("encoded backup exceeds the 4 MiB restore request limit")
 	}
 	return map[string]any{
@@ -70,7 +75,7 @@ func (b Backend) createBackup() ([]byte, error) {
 		return nil, err
 	}
 	if dataDir != "/etc/rule-bot-client/data" {
-		for _, name := range []string{"domains.txt", "rulebot-state.json"} {
+		for _, name := range activeDataNames {
 			if err := addBackupPath(tarWriter, b.Root, filepath.ToSlash(filepath.Join(dataDir, name)), "active-data/"+name, &remaining); err != nil {
 				return nil, err
 			}
@@ -104,11 +109,23 @@ func addBackupPath(writer *tar.Writer, root, logical, archiveName string, remain
 		return fmt.Errorf("refusing symlink in backup: %s", logical)
 	}
 	if info.IsDir() {
+		persistentData := archiveName == "etc/rule-bot-client/data"
+		if persistentData {
+			if err := addBackupPath(writer, root, logical+"/"+checkpointName, archiveName+"/"+checkpointName, remaining); err != nil {
+				return err
+			}
+		}
 		entries, err := os.ReadDir(path)
 		if err != nil {
 			return err
 		}
 		for _, entry := range entries {
+			if isRollbackDir(entry) {
+				continue
+			}
+			if persistentData && (entry.Name() == checkpointName || strings.HasPrefix(entry.Name(), ".rule-bot-client-rulebot-")) {
+				continue
+			}
 			if err := addBackupPath(writer, root, filepath.ToSlash(filepath.Join(logical, entry.Name())), filepath.ToSlash(filepath.Join(archiveName, entry.Name())), remaining); err != nil {
 				return err
 			}
@@ -150,6 +167,10 @@ func (b Backend) restore(ctx context.Context, encoded string) (map[string]any, e
 	if err != nil {
 		return nil, errors.New("restore archive is not valid base64")
 	}
+	return b.restoreArchive(ctx, archive)
+}
+
+func (b Backend) restoreArchive(ctx context.Context, archive []byte) (map[string]any, error) {
 	parsed, err := parseBackup(archive)
 	if err != nil {
 		return nil, err
@@ -157,43 +178,15 @@ func (b Backend) restore(ctx context.Context, encoded string) (map[string]any, e
 	if _, exists := parsed.entries[backupConfigEntry]; !exists {
 		return nil, errors.New("restore archive is missing " + backupConfigEntry)
 	}
-	original, err := b.rollbackSnapshot()
-	if err != nil {
-		return nil, err
-	}
-	wasRunning := serviceRunning(b.Root, "rule-bot-client")
-	if err := b.stopForRestore(); err != nil {
-		return nil, err
-	}
-	if wasRunning {
-		// Shutdown flushes accepted domains and can advance the sender checkpoint.
-		original, err = b.rollbackSnapshot()
-		if err != nil {
-			return nil, errors.Join(err, b.runService("start"))
-		}
-	}
-	if err := b.installBackup(ctx, parsed); err != nil {
-		if rollbackErr := b.rollbackRestore(original, wasRunning); rollbackErr != nil {
-			return nil, errors.Join(err, fmt.Errorf("restore rollback failed: %w", rollbackErr))
-		}
+	if err := b.withStoppedCollector(func(staged *stagedFiles, _ bool) error {
+		return b.installBackup(ctx, parsed, staged)
+	}); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true, "sha256": sha256Hex(archive)}, nil
 }
 
-func (b Backend) rollbackSnapshot() (parsedBackup, error) {
-	archive, err := b.createBackup()
-	if err != nil {
-		return parsedBackup{}, fmt.Errorf("create rollback backup: %w", err)
-	}
-	parsed, err := parseBackup(archive)
-	if err != nil {
-		return parsedBackup{}, fmt.Errorf("validate rollback backup: %w", err)
-	}
-	return parsed, nil
-}
-
-func (b Backend) stopForRestore() error {
+func (b Backend) stopAndWait() error {
 	if err := b.runService("stop"); err != nil {
 		return err
 	}
@@ -208,16 +201,24 @@ func (b Backend) stopForRestore() error {
 	return nil
 }
 
-func (b Backend) installBackup(ctx context.Context, parsed parsedBackup) error {
-	if err := b.applyParsedBackup(parsed); err != nil {
+func (b Backend) installBackup(ctx context.Context, parsed parsedBackup, staged *stagedFiles) error {
+	if err := b.restoreConfigFiles(parsed.entries, staged); err != nil {
 		return err
 	}
-	if _, err := b.initialize(); err != nil {
+	settings, err := b.loadValidatedSettings()
+	if err != nil {
 		return err
 	}
-	settings, err := LoadSettings(b.Root)
-	if err != nil || !settings.Enabled {
+	if err := b.restoreActiveData(settings.Storage, parsed, staged); err != nil {
 		return err
+	}
+	if _, err := b.initializeSettings(settings); err != nil || !settings.Enabled {
+		return err
+	}
+	for _, name := range []string{"config.json", "openclash.secret", "nikki.secret"} {
+		if err := staged.take(rooted(b.Root, "/var/run/rule-bot-client/"+name)); err != nil {
+			return err
+		}
 	}
 	if _, err := b.generate(ctx); err != nil {
 		return err
@@ -229,50 +230,30 @@ func (b Backend) installBackup(ctx context.Context, parsed parsedBackup) error {
 	return b.confirmHealthy(startedAfter)
 }
 
-func (b Backend) rollbackRestore(original parsedBackup, wasRunning bool) error {
-	if err := b.stopForRestore(); err != nil {
-		return err
-	}
-	_, hadConfig := original.entries[backupConfigEntry]
-	if !hadConfig {
-		if err := removeManagedFile(rooted(b.Root, "/"+backupConfigEntry)); err != nil {
-			return err
-		}
-	}
-	if err := b.applyParsedBackup(original); err != nil {
-		return err
-	}
-	if hadConfig {
-		if _, err := b.generate(context.Background()); err != nil {
-			return err
-		}
-	}
-	if wasRunning {
-		return b.runService("start")
-	}
-	return nil
-}
-
-func (b Backend) applyParsedBackup(parsed parsedBackup) error {
+func (b Backend) restoreConfigFiles(entries map[string]backupEntry, staged *stagedFiles) error {
 	for _, logical := range []string{
 		"/etc/rule-bot-client/credentials",
 		"/etc/rule-bot-client/certs",
 		"/etc/rule-bot-client/data",
 	} {
-		if err := reconcileBackupDirectory(b.Root, logical, parsed.entries); err != nil {
+		if err := stageOmittedFiles(b.Root, logical, entries, staged); err != nil {
 			return err
 		}
 	}
 
-	entryNames := make([]string, 0, len(parsed.entries))
-	for name := range parsed.entries {
+	entryNames := make([]string, 0, len(entries))
+	for name := range entries {
 		entryNames = append(entryNames, name)
 	}
 	slices.Sort(entryNames)
 	for _, name := range entryNames {
-		entry := parsed.entries[name]
+		entry := entries[name]
 		logical := "/" + name
-		if err := atomicWrite(rooted(b.Root, logical), entry.data, entry.mode); err != nil {
+		path := rooted(b.Root, logical)
+		if err := staged.take(path); err != nil {
+			return err
+		}
+		if err := atomicWrite(path, entry.data, entry.mode); err != nil {
 			return err
 		}
 		if entry.mode == 0o640 {
@@ -282,26 +263,42 @@ func (b Backend) applyParsedBackup(parsed parsedBackup) error {
 		}
 	}
 
-	settings, err := LoadSettings(b.Root)
+	// initialize creates an absent exclusion file, including on older backups.
+	excludePath := rooted(b.Root, "/etc/rule-bot-client/exclude.list")
+	if _, err := os.Lstat(excludePath); errors.Is(err, os.ErrNotExist) {
+		return staged.take(excludePath)
+	}
+	return nil
+}
+
+func (b Backend) restoreActiveData(storage Storage, parsed parsedBackup, staged *stagedFiles) error {
+	dataDir, err := resolveDataDir(b.Root, storage)
 	if err != nil {
 		return err
 	}
-	dataDir, err := resolveDataDir(b.Root, settings.Storage)
-	if err != nil {
-		return err
-	}
-	if dataDir != "/etc/rule-bot-client/data" || len(parsed.activeData) != 0 {
-		if err := reconcileActiveData(b.Root, dataDir, parsed.activeData); err != nil {
+	// Legacy persistent backups carry active files inside etc/. External and
+	// temporary backups use active-data/. Missing state must stay absent even
+	// if the candidate service creates it before failing its health check.
+	for _, name := range activeDataNames {
+		logical := filepath.ToSlash(filepath.Join(dataDir, name))
+		if dataDir == "/etc/rule-bot-client/data" && len(parsed.activeData) == 0 {
+			if _, restored := parsed.entries[strings.TrimPrefix(logical, "/")]; restored {
+				continue
+			}
+		}
+		path := rooted(b.Root, logical)
+		if err := staged.take(path); err != nil {
+			return err
+		}
+		if data, exists := parsed.activeData[name]; exists {
+			if err := atomicWrite(path, data, 0o600); err != nil {
+				return err
+			}
+		} else if err := removeManagedFile(path); err != nil {
 			return err
 		}
 	}
-	if err := secureCredentialDirectories(b.Root); err != nil {
-		return err
-	}
-	if err := secureCredentialFiles(b.Root); err != nil {
-		return err
-	}
-	return secureRuntimeData(b.Root, settings.Storage)
+	return nil
 }
 
 func parseBackup(archive []byte) (parsedBackup, error) {
@@ -379,7 +376,7 @@ func parseBackup(archive []byte) (parsedBackup, error) {
 	return result, nil
 }
 
-func reconcileBackupDirectory(root, logical string, entries map[string]backupEntry) error {
+func stageOmittedFiles(root, logical string, entries map[string]backupEntry, staged *stagedFiles) error {
 	path := rooted(root, logical)
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -395,39 +392,16 @@ func reconcileBackupDirectory(root, logical string, entries map[string]backupEnt
 		return fmt.Errorf("restore target %s is not a real directory", logical)
 	}
 	prefix := strings.TrimPrefix(filepath.ToSlash(logical), "/") + "/"
-	wanted := map[string]struct{}{}
-	for name := range entries {
-		if strings.HasPrefix(name, prefix) {
-			wanted[strings.TrimPrefix(name, prefix)] = struct{}{}
-		}
-	}
 	current, err := os.ReadDir(path)
 	if err != nil {
 		return err
 	}
 	for _, entry := range current {
-		if _, keep := wanted[entry.Name()]; keep {
+		if _, keep := entries[prefix+entry.Name()]; keep {
 			continue
 		}
-		if err := os.Remove(filepath.Join(path, entry.Name())); err != nil {
-			return fmt.Errorf("remove stale restored path %s: %w", filepath.ToSlash(filepath.Join(logical, entry.Name())), err)
-		}
-	}
-	return nil
-}
-
-func reconcileActiveData(root, dataDir string, activeData map[string][]byte) error {
-	for _, name := range []string{"domains.txt", "rulebot-state.json"} {
-		logical := filepath.ToSlash(filepath.Join(dataDir, name))
-		data, exists := activeData[name]
-		if exists {
-			if err := atomicWrite(rooted(root, logical), data, 0o600); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := os.Remove(rooted(root, logical)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove stale active data %s: %w", logical, err)
+		if err := staged.take(filepath.Join(path, entry.Name())); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -435,7 +409,7 @@ func reconcileActiveData(root, dataDir string, activeData map[string][]byte) err
 
 func allowedBackupName(name string) bool {
 	if name == backupConfigEntry || name == "etc/rule-bot-client/exclude.list" || name == "etc/rule-bot-client/recover.sh" ||
-		name == "active-data/domains.txt" || name == "active-data/rulebot-state.json" {
+		strings.HasPrefix(name, "active-data/") && slices.Contains(activeDataNames, strings.TrimPrefix(name, "active-data/")) {
 		return true
 	}
 	for _, prefix := range []string{"etc/rule-bot-client/credentials/", "etc/rule-bot-client/certs/", "etc/rule-bot-client/data/"} {

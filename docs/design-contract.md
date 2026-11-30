@@ -31,8 +31,8 @@ per-instance output files, reverse DNS, and access-history sidecar logs.
 - Domain projection happens before that set, so deduplication and persistence use
   the configured output identity rather than raw captured hostnames.
 - Only the writer goroutine writes the output file.
-- The Rule-Bot sender reads only through the writer's last synchronized byte offset.
-- The output is exclusively locked on Linux.
+- The Rule-Bot sender reads only synchronized candidate records.
+- Linux and Windows permit one collector to write the output. Readers can still open it.
 - Shutdown stops readers, drains accepted candidates, flushes, and synchronizes
   the output before returning.
 - Configuration changes take effect after a restart.
@@ -80,12 +80,33 @@ If a non-empty existing file lacks a final newline, Rule-Bot Client repairs it o
 when the last line is itself a complete valid domain. An invalid partial tail is
 reported and left untouched.
 
-When Rule-Bot delivery is enabled, version-2 state contains a scan offset and
-at most 1,024 deferred output offsets with their retry deadlines and backoff.
-Version-1 checkpoints are read without discarding unsent records. The sender
-never reads beyond the writer's latest successful `fsync`. Each scan advance
-and its unresolved retry entry are committed together by atomic replacement
-and directory synchronization. A full retry queue pauses scanning; it never
+The version-3 delivery checkpoint tracks the candidate scan offset, committed
+receipt length, and at most 1,024 deferred candidate offsets. Local capture and
+delivery have separate identities. Before local projection can hide the source,
+the processor checks the original host against the exclusion rules. It queues
+only the permitted outgoing identity in `<state_file>.eligible`. When some
+children of that parent are excluded, the record includes a fingerprint of
+that parent's exclusions. The sender rechecks the current rules before sending.
+During live delivery, a terminal acknowledgement appends a 128-bit fingerprint to
+`<state_file>.sent`. The checkpoint commits this receipt and retry position
+together. Back up both append-only journals with the output and checkpoint.
+
+On first enable, `send_existing` controls import of the existing output. Old
+v1/v2 checkpoints migrate their unscanned tail and pending retries once.
+Previously scanned, permitted identities are inferred using current exclusions;
+the old format has no historical record of which exclusions were in force.
+A bare parent with partially excluded children cannot establish the source
+of a legacy observation. Fresh permitted captures can qualify it later.
+
+A clean stop commits the local output boundary. On re-enable, the client imports
+eligible rows appended while disabled under the current rules. After an unclean
+stop, already authorized records are recovered from the durable candidate queue.
+The writer syncs the queue, syncs local output, then publishes the queue boundary
+to the running sender. On first enable with historical delivery disabled, known
+existing identities are indexed as skipped. These initial and migrated receipts
+are deduplication decisions rather than proof of server acknowledgement.
+
+A full retry queue pauses scanning; it never
 evicts unresolved records. Terminal acknowledgement removes the retry entry.
 Fresh records and due retries alternate so neither can starve the other.
 Transport, authentication and throttling failures pause the endpoint; an

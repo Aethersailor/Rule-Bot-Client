@@ -51,9 +51,6 @@ func discoverSources(root string, settings Settings) (discoveryResult, error) {
 			result.Adapters[source.ID] = adapter
 			continue
 		}
-		if instance == nil {
-			continue
-		}
 		key := strings.ToLower(instance.URL)
 		if previous, exists := endpoints[key]; exists {
 			return discoveryResult{}, fmt.Errorf("normalized controller address %q is shared by %q and %q", instance.URL, previous, source.ID)
