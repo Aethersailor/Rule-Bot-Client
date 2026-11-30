@@ -28,10 +28,18 @@ type parsedBackup struct {
 	activeData map[string][]byte
 }
 
+const backupConfigEntry = "etc/config/rule_bot_client"
+
 func (b Backend) backup() (map[string]any, error) {
+	if _, err := os.Stat(rooted(b.Root, "/"+backupConfigEntry)); err != nil {
+		return nil, err
+	}
 	archive, err := b.createBackup()
 	if err != nil {
 		return nil, err
+	}
+	if base64.StdEncoding.EncodedLen(len(archive))+len(`{"archive":""}`) > maxRPCRequestBytes {
+		return nil, errors.New("encoded backup exceeds the 4 MiB restore request limit")
 	}
 	return map[string]any{
 		"filename": "rule-bot-client-backup-" + time.Now().UTC().Format("20060102T150405Z") + ".tar.gz",
@@ -43,22 +51,28 @@ func (b Backend) createBackup() ([]byte, error) {
 	var buffer bytes.Buffer
 	gzipWriter, _ := gzip.NewWriterLevel(&buffer, gzip.BestCompression)
 	tarWriter := tar.NewWriter(gzipWriter)
+	remaining := int64(maxBackupBytes)
 	paths := []string{
-		"/etc/config/rule_bot_client", "/etc/rule-bot-client/credentials", "/etc/rule-bot-client/certs",
+		"/" + backupConfigEntry, "/etc/rule-bot-client/credentials", "/etc/rule-bot-client/certs",
 		"/etc/rule-bot-client/exclude.list", "/etc/rule-bot-client/data", "/etc/rule-bot-client/recover.sh",
 	}
 	for _, logical := range paths {
-		if err := addBackupPath(tarWriter, b.Root, logical, strings.TrimPrefix(filepath.ToSlash(logical), "/")); err != nil {
+		if err := addBackupPath(tarWriter, b.Root, logical, strings.TrimPrefix(filepath.ToSlash(logical), "/"), &remaining); err != nil {
 			return nil, err
 		}
 	}
 	settings, err := LoadSettings(b.Root)
-	if err == nil {
-		if dataDir, resolveErr := resolveDataDir(b.Root, settings.Storage); resolveErr == nil && dataDir != "/etc/rule-bot-client/data" {
-			for _, name := range []string{"domains.txt", "rulebot-state.json"} {
-				if err := addBackupPath(tarWriter, b.Root, filepath.ToSlash(filepath.Join(dataDir, name)), "active-data/"+name); err != nil {
-					return nil, err
-				}
+	if err != nil {
+		return nil, err
+	}
+	dataDir, err := resolveDataDir(b.Root, settings.Storage)
+	if err != nil {
+		return nil, err
+	}
+	if dataDir != "/etc/rule-bot-client/data" {
+		for _, name := range []string{"domains.txt", "rulebot-state.json"} {
+			if err := addBackupPath(tarWriter, b.Root, filepath.ToSlash(filepath.Join(dataDir, name)), "active-data/"+name, &remaining); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -74,7 +88,7 @@ func (b Backend) createBackup() ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func addBackupPath(writer *tar.Writer, root, logical, archiveName string) error {
+func addBackupPath(writer *tar.Writer, root, logical, archiveName string, remaining *int64) error {
 	if strings.HasSuffix(filepath.Base(logical), ".dedupe-cache") {
 		return nil
 	}
@@ -95,7 +109,7 @@ func addBackupPath(writer *tar.Writer, root, logical, archiveName string) error 
 			return err
 		}
 		for _, entry := range entries {
-			if err := addBackupPath(writer, root, filepath.ToSlash(filepath.Join(logical, entry.Name())), filepath.ToSlash(filepath.Join(archiveName, entry.Name()))); err != nil {
+			if err := addBackupPath(writer, root, filepath.ToSlash(filepath.Join(logical, entry.Name())), filepath.ToSlash(filepath.Join(archiveName, entry.Name())), remaining); err != nil {
 				return err
 			}
 		}
@@ -104,15 +118,27 @@ func addBackupPath(writer *tar.Writer, root, logical, archiveName string) error 
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("refusing special file in backup: %s", logical)
 	}
-	data, err := os.ReadFile(path)
+	if !allowedBackupName(archiveName) {
+		return fmt.Errorf("unsupported backup entry %q", archiveName)
+	}
+	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	header := &tar.Header{Name: archiveName, Mode: int64(info.Mode().Perm()), Size: int64(len(data)), ModTime: time.Unix(0, 0), Typeflag: tar.TypeReg}
+	defer file.Close()
+	info, err = file.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() > *remaining {
+		return errors.New("unpacked backup exceeds 4 MiB")
+	}
+	*remaining -= info.Size()
+	header := &tar.Header{Name: archiveName, Mode: int64(info.Mode().Perm()), Size: info.Size(), ModTime: time.Unix(0, 0), Typeflag: tar.TypeReg}
 	if err := writer.WriteHeader(header); err != nil {
 		return err
 	}
-	_, err = writer.Write(data)
+	_, err = io.CopyN(writer, file, info.Size())
 	return err
 }
 
@@ -128,58 +154,103 @@ func (b Backend) restore(ctx context.Context, encoded string) (map[string]any, e
 	if err != nil {
 		return nil, err
 	}
-	if _, exists := parsed.entries["etc/config/rule_bot_client"]; !exists {
-		return nil, errors.New("restore archive is missing etc/config/rule_bot_client")
+	if _, exists := parsed.entries[backupConfigEntry]; !exists {
+		return nil, errors.New("restore archive is missing " + backupConfigEntry)
 	}
-	preRestore, err := b.createBackup()
+	original, err := b.rollbackSnapshot()
 	if err != nil {
-		return nil, fmt.Errorf("create rollback backup: %w", err)
-	}
-	if err := b.runService("stop"); err != nil {
 		return nil, err
 	}
-	rollback := func() {
-		_ = b.applyBackup(preRestore)
-		_, _ = b.generate(context.Background())
-		_ = b.runService("start")
-	}
-	if err := b.applyParsedBackup(parsed); err != nil {
-		rollback()
+	wasRunning := serviceRunning(b.Root, "rule-bot-client")
+	if err := b.stopForRestore(); err != nil {
 		return nil, err
 	}
-	if _, err := b.initialize(); err != nil {
-		rollback()
-		return nil, err
-	}
-	settings, err := LoadSettings(b.Root)
-	if err != nil {
-		rollback()
-		return nil, err
-	}
-	if settings.Enabled {
-		if _, err := b.generate(ctx); err != nil {
-			rollback()
-			return nil, err
+	if wasRunning {
+		// Shutdown flushes accepted domains and can advance the sender checkpoint.
+		original, err = b.rollbackSnapshot()
+		if err != nil {
+			return nil, errors.Join(err, b.runService("start"))
 		}
-		startedAfter := time.Now()
-		if err := b.runService("start"); err != nil {
-			rollback()
-			return nil, err
+	}
+	if err := b.installBackup(ctx, parsed); err != nil {
+		if rollbackErr := b.rollbackRestore(original, wasRunning); rollbackErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("restore rollback failed: %w", rollbackErr))
 		}
-		if err := b.confirmHealthy(startedAfter); err != nil {
-			rollback()
-			return nil, err
-		}
+		return nil, err
 	}
 	return map[string]any{"ok": true, "sha256": sha256Hex(archive)}, nil
 }
 
-func (b Backend) applyBackup(archive []byte) error {
+func (b Backend) rollbackSnapshot() (parsedBackup, error) {
+	archive, err := b.createBackup()
+	if err != nil {
+		return parsedBackup{}, fmt.Errorf("create rollback backup: %w", err)
+	}
 	parsed, err := parseBackup(archive)
 	if err != nil {
+		return parsedBackup{}, fmt.Errorf("validate rollback backup: %w", err)
+	}
+	return parsed, nil
+}
+
+func (b Backend) stopForRestore() error {
+	if err := b.runService("stop"); err != nil {
 		return err
 	}
-	return b.applyParsedBackup(parsed)
+	// procd sends SIGTERM asynchronously and allows this collector 30 seconds to exit.
+	deadline := time.Now().Add(35 * time.Second)
+	for serviceRunning(b.Root, "rule-bot-client") {
+		if time.Now().After(deadline) {
+			return errors.New("collector is still running after stop")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return nil
+}
+
+func (b Backend) installBackup(ctx context.Context, parsed parsedBackup) error {
+	if err := b.applyParsedBackup(parsed); err != nil {
+		return err
+	}
+	if _, err := b.initialize(); err != nil {
+		return err
+	}
+	settings, err := LoadSettings(b.Root)
+	if err != nil || !settings.Enabled {
+		return err
+	}
+	if _, err := b.generate(ctx); err != nil {
+		return err
+	}
+	startedAfter := time.Now()
+	if err := b.runService("start"); err != nil {
+		return err
+	}
+	return b.confirmHealthy(startedAfter)
+}
+
+func (b Backend) rollbackRestore(original parsedBackup, wasRunning bool) error {
+	if err := b.stopForRestore(); err != nil {
+		return err
+	}
+	_, hadConfig := original.entries[backupConfigEntry]
+	if !hadConfig {
+		if err := removeManagedFile(rooted(b.Root, "/"+backupConfigEntry)); err != nil {
+			return err
+		}
+	}
+	if err := b.applyParsedBackup(original); err != nil {
+		return err
+	}
+	if hadConfig {
+		if _, err := b.generate(context.Background()); err != nil {
+			return err
+		}
+	}
+	if wasRunning {
+		return b.runService("start")
+	}
+	return nil
 }
 
 func (b Backend) applyParsedBackup(parsed parsedBackup) error {
@@ -363,7 +434,7 @@ func reconcileActiveData(root, dataDir string, activeData map[string][]byte) err
 }
 
 func allowedBackupName(name string) bool {
-	if name == "etc/config/rule_bot_client" || name == "etc/rule-bot-client/exclude.list" || name == "etc/rule-bot-client/recover.sh" ||
+	if name == backupConfigEntry || name == "etc/rule-bot-client/exclude.list" || name == "etc/rule-bot-client/recover.sh" ||
 		name == "active-data/domains.txt" || name == "active-data/rulebot-state.json" {
 		return true
 	}
