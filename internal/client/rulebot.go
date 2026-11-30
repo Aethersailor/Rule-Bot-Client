@@ -176,7 +176,7 @@ func openRuleBotSender(cfg RuleBotConfig, store *outputStore, cachePath string) 
 			return failHistory(err)
 		}
 	}
-	if err := eligible.resume(&state, index, rules); err != nil {
+	if err := eligible.resume(&state, index, rules, cfg.Privacy); err != nil {
 		return failHistory(err)
 	}
 	if state.CaptureClosed && state.Offset < durable {
@@ -330,7 +330,7 @@ func (s *ruleBotSender) Run(ctx context.Context, logger *log.Logger) error {
 		if retrying {
 			offset = s.pending[retryIndex].Offset
 		}
-		domain, proof, nextOffset, err := readDeliveryRecord(s.eligible.file, offset, eligibleSize, true)
+		record, proof, nextOffset, err := readDeliveryRecord(s.eligible.file, offset, eligibleSize, true)
 		if err != nil {
 			return err
 		}
@@ -338,7 +338,8 @@ func (s *ruleBotSender) Run(ctx context.Context, logger *log.Logger) error {
 		if err != nil {
 			return fmt.Errorf("apply Rule-Bot privacy policy: %w", err)
 		}
-		send := rules.permits(domain, proof)
+		domain := rules.queuedTarget(record, proof, s.config.Privacy)
+		send := domain != ""
 		if send {
 			alreadySent, err := s.history.contains(domain)
 			if err != nil {
@@ -348,7 +349,7 @@ func (s *ruleBotSender) Run(ctx context.Context, logger *log.Logger) error {
 		}
 		if send && !retrying {
 			for _, item := range s.pending {
-				if item.domain == domain && rules.permits(domain, item.proof) {
+				if rules.queuedTarget(item.domain, item.proof, s.config.Privacy) == domain {
 					send = false
 					break
 				}
@@ -381,7 +382,7 @@ func (s *ruleBotSender) Run(ctx context.Context, logger *log.Logger) error {
 					s.pauseUntil = time.Now().Add(retryIn)
 				}
 			}
-			pending := ruleBotPending{Offset: offset, domain: domain, proof: proof, NextAttempt: time.Now().UTC().Add(retryIn), Delay: delay}
+			pending := ruleBotPending{Offset: offset, domain: record, proof: proof, NextAttempt: time.Now().UTC().Add(retryIn), Delay: delay}
 			if retrying {
 				s.pending[retryIndex] = pending
 			} else {

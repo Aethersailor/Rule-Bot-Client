@@ -262,7 +262,7 @@ func checkLineBoundary(input *os.File, offset, end int64) error {
 	return nil
 }
 
-func (l *eligibleLog) resume(state *ruleBotState, index *fingerprintSet, rules *deliveryExclusions) error {
+func (l *eligibleLog) resume(state *ruleBotState, index *fingerprintSet, rules *deliveryExclusions, cfg RuleBotPrivacyConfig) error {
 	end := l.size.Load()
 	if err := checkLineBoundary(l.file, state.EligibleOffset, end); err != nil {
 		return err
@@ -277,8 +277,8 @@ func (l *eligibleLog) resume(state *ruleBotState, index *fingerprintSet, rules *
 			return err
 		}
 		item.domain, item.proof = domain, proof
-		if rules.permits(domain, proof) {
-			if _, err := index.Add(domain); err != nil {
+		if target := rules.queuedTarget(domain, proof, cfg); target != "" {
+			if _, err := index.Add(target); err != nil {
 				return err
 			}
 		}
@@ -288,8 +288,8 @@ func (l *eligibleLog) resume(state *ruleBotState, index *fingerprintSet, rules *
 		if err != nil {
 			return err
 		}
-		if rules.permits(domain, proof) {
-			if _, err := index.Add(domain); err != nil {
+		if target := rules.queuedTarget(domain, proof, cfg); target != "" {
+			if _, err := index.Add(target); err != nil {
 				return err
 			}
 		}

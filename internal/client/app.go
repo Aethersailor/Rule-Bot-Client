@@ -88,7 +88,11 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 
 	var sender *ruleBotSender
 	if cfg.RuleBot.Enabled {
-		sender, err = openRuleBotSender(cfg.RuleBot, store, ruleBotCachePath)
+		delivery := cfg.RuleBot
+		if cfg.DomainMode == DomainModeRegistrableDomain {
+			delivery.Privacy.ReduceToRegistrableDomain = nil
+		}
+		sender, err = openRuleBotSender(delivery, store, ruleBotCachePath)
 		if err != nil {
 			return fmt.Errorf("initialize Rule-Bot sender: %w", err)
 		}

@@ -103,9 +103,17 @@ func (r *deliveryExclusions) candidate(raw, local string, cfg RuleBotPrivacyConf
 	return domain, r.partial[domain]
 }
 
-func (r *deliveryExclusions) permits(domain, proof string) bool {
+// A pending record may predate a switch from full hostnames to registrable domains.
+func (r *deliveryExclusions) queuedTarget(domain, proof string, cfg RuleBotPrivacyConfig) string {
 	expected := r.partial[domain]
-	return !isCNDomain(domain) && !matchesDomainSuffix(domain, r.suffixes) && (expected == "" || proof == expected)
+	if isCNDomain(domain) || matchesDomainSuffix(domain, r.suffixes) || (expected != "" && proof != expected) {
+		return ""
+	}
+	if cfg.reduceToRegistrableDomain() {
+		target, _ := projectDomain(domain, DomainModeRegistrableDomain)
+		return target
+	}
+	return domain
 }
 
 func isCNDomain(domain string) bool {
