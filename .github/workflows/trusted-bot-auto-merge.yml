@@ -25,12 +25,12 @@ jobs:
     if: github.event_name != 'pull_request_target' || github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: ${{ github.repository }}
+      BASE_BRANCH: master
     steps:
       - name: Merge Dependabot updates
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          BASE_BRANCH: master
         shell: bash
         run: |
           set -euo pipefail
@@ -76,4 +76,36 @@ jobs:
           fi
 
           echo "Merged $merged Dependabot PR(s) with the repository Actions token"
+          exit "$result"
+
+      - name: Delete merged Dependabot branches
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          refs=$(gh api "repos/$REPOSITORY/git/matching-refs/heads/dependabot/" \
+            | jq -r '.[] | (.ref | ltrimstr("refs/heads/")) as $branch | [$branch, .object.sha, ($branch | split("/") | map(@uri) | join("/"))] | @tsv')
+          result=0
+          while IFS=$'\t' read -r branch head_sha encoded_branch; do
+            test -n "$branch" || continue
+            number=$(gh api --paginate --method GET "repos/$REPOSITORY/pulls" \
+              -f state=all -f head="${REPOSITORY%%/*}:$branch" -F per_page=100 \
+              | jq -rs --arg repository "$REPOSITORY" --arg base "$BASE_BRANCH" --arg sha "$head_sha" '
+                  add
+                  | select(all(.[]; .state != "open"))
+                  | first(.[] | select(.merged_at != null and .user.login == "dependabot[bot]"
+                      and .head.repo.full_name == $repository and .base.ref == $base and .head.sha == $sha) | .number)')
+            test -n "$number" || continue
+
+            if gh api --silent --method DELETE "repos/$REPOSITORY/git/refs/heads/$encoded_branch"; then
+              echo "Deleted $branch after merging Dependabot PR #$number"
+            else
+              # GitHub can delete the branch between listing and deleting it.
+              remaining=$(gh api "repos/$REPOSITORY/git/matching-refs/heads/$encoded_branch" --jq '.[].ref')
+              if grep -Fxq "refs/heads/$branch" <<< "$remaining"; then
+                echo "::warning::Could not delete $branch after merging Dependabot PR #$number"
+                result=1
+              fi
+            fi
+          done <<< "$refs"
           exit "$result"

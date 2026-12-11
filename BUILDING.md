@@ -29,3 +29,5 @@ Dependabot 每天检查 GitHub Actions、Go 模块和 Docker 基础镜像，包�
 自动化只合并真实 `dependabot[bot]` 在本仓库创建、指向默认分支的非草稿 PR，使用当前 head SHA 执行 squash 合并，不等待测试、扫描、标签或人工批准。合并任务不检出或执行 PR 代码。暂时无法合并的 PR 留待 Dependabot 更新或下一次核对；冲突由 Dependabot 自动 rebase，无法自动解决的冲突仍需维护者处理。
 
 合并依赖更新不会创建版本标签或发布新版本。正式发布仍由维护者创建 `v*` 标签触发，发布任务等待构建和打包完成；安装校验和、客户端更新清单及版本身份仍属于发布产物。
+
+每次运行都会清理 GitHub 留下的 Dependabot 分支。只有分支当前提交与已合并 PR 的 head 一致、且该分支没有开放 PR 时才删除。
