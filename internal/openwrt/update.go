@@ -635,10 +635,12 @@ func (b Backend) runUpdate(ctx context.Context) error {
 	}
 	settings, err := LoadSettings(b.Root)
 	if err != nil {
+		_ = b.writeUpdateState(UpdateState{State: "failed", StartedAt: started, Info: &info, ErrorCode: "update_config_failed", Error: err.Error()})
 		return err
 	}
 	work, err := os.MkdirTemp("/tmp", "rule-bot-client-update-*")
 	if err != nil {
+		_ = b.writeUpdateState(UpdateState{State: "failed", StartedAt: started, Info: &info, ErrorCode: "update_tempdir_failed", Error: err.Error()})
 		return err
 	}
 	defer os.RemoveAll(work)

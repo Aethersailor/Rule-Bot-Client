@@ -1,24 +1,48 @@
 'use strict';
 'require view';
 'require rule_bot_client.api as api';
+'require rule_bot_client.widgets as w';
 
 return view.extend({
-	load: function() { return Promise.all([ api.logs(), api.status(), api.upgrade() ]); },
+	load: function() { return Promise.allSettled([ api.logs(), api.status(), api.upgrade() ]); },
+
 	render: function(data) {
-		const logs = data[0];
-		const status = data[1];
-		const upgrade = data[2];
-		return E('div', {}, [
-			E('h2', {}, _('Rule-Bot Client') + ' - ' + _('Logs and diagnostics')),
-			E('h3', {}, _('Sanitized status')),
-			E('pre', { style: 'max-height: 35vh; overflow: auto' }, JSON.stringify(status, null, 2)),
-			E('h3', {}, _('Recent service logs')),
-			E('pre', { style: 'max-height: 35vh; overflow: auto' }, logs.lines || _('No logs')),
-			E('h3', {}, _('Upgrade identity')),
-			E('pre', {}, JSON.stringify({ package_manager: upgrade.package_manager, architecture: upgrade.architecture, keep_complete: upgrade.complete }, null, 2)),
-			E('div', { class: 'cbi-page-actions' }, E('button', { class: 'btn cbi-button-action', click: function() { location.reload(); } }, _('Refresh')))
+		const log = E('pre', { tabindex: 0, style: 'max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere' });
+		const runtime = E('div');
+		const system = E('div');
+		const details = api.detailNode(_('Technical details'), '');
+
+		function update([ logs, status, upgrade ]) {
+			log.textContent = logs.status === 'fulfilled' ? logs.value.lines || _('No logs') : logs.reason.detail || logs.reason.message;
+			if (status.status === 'fulfilled') {
+				details.querySelector('pre').textContent = JSON.stringify(status.value, null, 2);
+				runtime.replaceChildren(details);
+			}
+			else {
+				runtime.replaceChildren(...api.errorNodes(status.reason));
+			}
+			if (upgrade.status === 'fulfilled') {
+				system.replaceChildren(
+					w.row(_('Package manager'), upgrade.value.package_manager),
+					w.row(_('Architecture'), upgrade.value.architecture || '–'),
+					w.row(_('sysupgrade keep.d'), upgrade.value.complete ? _('complete') : _('incomplete'))
+				);
+			}
+			else {
+				system.replaceChildren(...api.errorNodes(upgrade.reason));
+			}
+		}
+
+		update(data);
+		return E('div', { class: 'cbi-map' }, [
+			E('h2', {}, [ _('Logs and diagnostics') ]),
+			w.section(_('Recent service logs'), [
+				log, w.button(_('Refresh'), 'cbi-button-action', () => this.load().then(update))
+			]),
+			w.section(_('System information'), [ system, runtime ])
 		]);
 	},
+
 	handleSaveApply: null,
 	handleSave: null,
 	handleReset: null

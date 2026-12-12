@@ -71,7 +71,7 @@ define Package/luci-app-rule-bot-client/install
 	$(STAGING_DIR_HOSTPKG)/bin/po2lmo ./po/zh_Hans/rule_bot_client.po $(1)/usr/lib/lua/luci/i18n/rule_bot_client.zh-cn.lmo
 
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/rule_bot_client $(1)/www/luci-static/resources/view/rule_bot_client
-	$(INSTALL_DATA) ./files/www/luci-static/resources/rule_bot_client/api.js $(1)/www/luci-static/resources/rule_bot_client/api.js
+	$(INSTALL_DATA) ./files/www/luci-static/resources/rule_bot_client/*.js $(1)/www/luci-static/resources/rule_bot_client/
 	$(INSTALL_DATA) ./files/www/luci-static/resources/view/rule_bot_client/*.js $(1)/www/luci-static/resources/view/rule_bot_client/
 endef
 

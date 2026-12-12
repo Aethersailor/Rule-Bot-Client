@@ -1,93 +1,119 @@
 'use strict';
 'require view';
 'require ui';
+'require poll';
 'require rule_bot_client.api as api';
+'require rule_bot_client.widgets as w';
 
-function value(value, fallback) {
-	return value === undefined || value === null || value === '' ? fallback : String(value);
-}
-
-function stateLabel(state) {
-	const labels = {
-		idle: _('Not checked'), checking: _('Checking'), available: _('Update available'),
-		up_to_date: _('Up to date'), downloading: _('Downloading'), installing: _('Installing'),
-		rolling_back: _('Rolling back'), rolled_back: _('Rolled back'), completed: _('Completed'),
-		failed: _('Failed')
-	};
-	return labels[state] || value(state, _('Unknown'));
-}
+const labels = {
+	idle: _('Not checked'), checking: _('Checking'), available: _('Update available'),
+	up_to_date: _('Up to date'), downloading: _('Downloading'), installing: _('Installing'),
+	rolling_back: _('Rolling back'), rolled_back: _('Rolled back'), completed: _('Completed'),
+	failed: _('Failed')
+};
 
 return view.extend({
 	load: function() { return Promise.all([ api.config(), api.updateStatus() ]); },
-	render: function(data) {
-		const settings = data[0];
-		const status = data[1] || { state: 'idle' };
-		const info = status.info || {};
-		const automatic = E('input', { type: 'checkbox', class: 'cbi-input-checkbox' });
-		automatic.checked = settings.auto_update === true;
-		automatic.addEventListener('change', function() {
-			automatic.disabled = true;
-			api.updateConfig(automatic.checked).then(function() {
-				location.reload();
-			}).catch(function(error) {
-				automatic.disabled = false;
-				api.notifyError(error);
-			});
+
+	render: function([ settings, status ]) {
+		const writable = L.hasViewPermission();
+		const toggle = new ui.Checkbox(settings.auto_update ? '1' : '0', { disabled: !writable }).render();
+		const input = toggle.querySelector('input');
+		const info = E('div');
+		const error = E('div', { role: 'alert' });
+		const check = E('button', { class: 'btn cbi-button cbi-button-action', click: checkUpdate }, [ _('Check for updates') ]);
+		const install = E('button', { class: 'btn cbi-button cbi-button-positive', click: () => {
+			w.confirmAction(_('Install update'), _('The service may restart during installation. Configuration and collected data are preserved.'),
+				async () => {
+					await api.updateStart();
+					showStatus({ state: 'checking' });
+				}, 'cbi-button-positive');
+		} }, [ _('Install update') ]);
+
+		input.addEventListener('change', async () => {
+			input.disabled = true;
+			try {
+				const saved = await api.updateConfig(input.checked);
+				settings.auto_update = saved.enabled;
+				w.notice(_('Settings applied'));
+			}
+			catch (err) {
+				input.checked = settings.auto_update;
+				api.notifyError(err);
+			}
+			finally {
+				input.disabled = false;
+			}
 		});
 
-		const check = E('button', { class: 'btn cbi-button-action' }, _('Check for updates'));
-		check.addEventListener('click', function() {
-			check.disabled = true;
-			api.updateCheck().then(function() { location.reload(); }).catch(function(error) {
-				check.disabled = false;
-				api.notifyError(error);
-			});
-		});
+		async function checkUpdate() {
+			check.disabled = install.disabled = true;
+			check.classList.add('spinning');
+			try {
+				await api.updateCheck();
+			}
+			catch (err) {
+				api.notifyError(err);
+			}
+			check.classList.remove('spinning');
+			await refresh();
+		}
 
-		const install = E('button', { class: 'btn cbi-button-positive', disabled: info.available !== true }, _('Install update'));
-		install.addEventListener('click', function() {
-			ui.showModal(_('Install update'), [
-				E('p', {}, _('The service may restart during installation. Configuration and collected data are preserved.')),
-				E('div', { class: 'right' }, [
-					E('button', { class: 'btn', click: ui.hideModal }, _('Cancel')), ' ',
-					E('button', { class: 'btn cbi-button-positive', click: function() {
-						api.updateStart().then(function() { ui.hideModal(); location.reload(); }).catch(function(error) {
-							ui.hideModal(); api.notifyError(error);
-						});
-					} }, _('Install update'))
-				])
-			]);
-		});
+		async function refresh() {
+			try {
+				showStatus(await api.updateStatus());
+			}
+			catch (err) {
+				error.replaceChildren(E('p', { class: 'alert-message warning' }, [ _('Refresh failed. Showing the last known status.') ]));
+			}
+		}
 
-		const rows = [
-			[ _('Update status'), stateLabel(status.state) ],
-			[ _('Current version'), value(info.current_version, _('Unavailable')) ],
-			[ _('Latest version'), value(info.latest_version, _('Not checked')) ],
-			[ _('Package manager'), value(info.package_manager, _('Unavailable')) ],
-			[ _('Architecture'), value(info.architecture, _('Unavailable')) ],
-			[ _('Package size'), info.size ? String(info.size) + ' B' : _('Unavailable') ],
-			[ _('Last checked'), status.updated_at ? new Date(status.updated_at).toLocaleString() : _('Not checked') ]
-		];
-		const table = E('table', { class: 'table' }, rows.map(function(row) {
-			return E('tr', { class: 'tr' }, [ E('td', { class: 'td left', width: '35%' }, row[0]), E('td', { class: 'td left' }, row[1]) ]);
-		}));
-		const notices = [];
-		if (info.compatibility_warning)
-			notices.push(E('div', { class: 'alert-message warning' }, info.compatibility_warning));
-		if (status.error)
-			notices.push(api.detailNode(_('Technical details'), status.error));
+		function showStatus(current) {
+			const state = current.state;
+			const pkg = current.info;
+			const busy = [ 'checking', 'downloading', 'installing', 'rolling_back' ].includes(state);
+			if (busy)
+				poll.add(refresh, 3);
+			else
+				poll.remove(refresh);
 
-		return E('div', {}, [
-			E('h2', {}, _('Rule-Bot Client') + ' - ' + _('Software update')),
-			E('p', {}, _('Updates are checked against the latest stable GitHub Release. No OpenWrt package feed is used.')),
-			E('label', { class: 'cbi-value' }, [
-				E('span', { class: 'cbi-value-title' }, _('Automatic updates')), E('div', { class: 'cbi-value-field' }, automatic)
+			check.disabled = busy;
+			install.disabled = state !== 'available' || !pkg?.available;
+			const rows = [ w.row(_('Update status'), E('strong', { class: busy ? 'spinning' : '', role: 'status' }, [ labels[state] || _('Unknown') ])) ];
+			if (pkg) {
+				const version = state === 'completed' ? pkg.latest_version : pkg.current_version;
+				rows.push(
+					w.row(_('Current version'), version),
+					w.row(_('Latest version'), pkg.latest_version),
+					w.row(_('Package manager'), pkg.package_manager),
+					w.row(_('Architecture'), pkg.architecture),
+					w.row(_('Package size'), '%1024.2mB'.format(pkg.size))
+				);
+				if (pkg.compatibility_warning)
+					rows.push(E('div', { class: 'alert-message warning' }, [ pkg.compatibility_warning ]));
+			}
+			if (state !== 'idle' && current.updated_at)
+				rows.push(w.row(_('Status updated'), w.date(current.updated_at)));
+			if (current.error)
+				rows.push(api.detailNode(_('Technical details'), current.error));
+			info.replaceChildren(...rows);
+			error.replaceChildren();
+		}
+
+		showStatus(status);
+		const actions = writable ? [ check, ' ', install, ' ' ] : [];
+		actions.push(w.button(_('Refresh'), 'cbi-button-neutral', refresh));
+		return E('div', { class: 'cbi-map' }, [
+			E('h2', {}, [ _('Software update') ]),
+			w.section(_('Update settings'), [
+				w.row(_('Automatic updates'), toggle,
+					_('Check GitHub Releases daily at 04:17 router time and install the latest stable release. This setting takes effect immediately.'))
 			]),
-			table,
-			...notices,
-			E('div', { class: 'cbi-page-actions' }, [ check, ' ', install, ' ', E('button', { class: 'btn', click: function() { location.reload(); } }, _('Refresh')) ])
+			w.section(_('Version information'), [ info, error ]),
+			E('div', { class: 'cbi-page-actions' }, actions)
 		]);
 	},
+
 	handleSaveApply: null,
 	handleSave: null,
 	handleReset: null

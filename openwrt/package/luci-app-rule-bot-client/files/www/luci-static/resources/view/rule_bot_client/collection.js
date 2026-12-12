@@ -1,79 +1,150 @@
 'use strict';
 'require view';
-'require ui';
+'require form';
+'require dom';
 'require rule_bot_client.api as api';
-
-function row(label, control, description) {
-	return E('div', { class: 'cbi-value' }, [
-		E('label', { class: 'cbi-value-title' }, label),
-		E('div', { class: 'cbi-value-field' }, [ control, description ? E('div', { class: 'cbi-value-description' }, description) : '' ])
-	]);
-}
-
-function option(value, text) { return E('option', { value: value }, text); }
+'require rule_bot_client.widgets as w';
 
 return view.extend({
-	load: function() { return api.configEdit(); },
-	render: function(settings) {
-		const enabled = E('input', { type: 'checkbox' });
-		enabled.checked = settings.enabled !== false;
-		const workMode = E('select', { class: 'cbi-input-select' }, [ option('local', _('Local collection only')), option('rulebot', _('Local collection and Rule-Bot')) ]);
-		workMode.value = settings.work_mode;
-		const domainMode = E('select', { class: 'cbi-input-select' }, [ option('registrable_domain', _('Registrable domain')), option('hostname', _('Full hostname')) ]);
-		domainMode.value = settings.domain_mode;
-		const storageMode = E('select', { class: 'cbi-input-select' }, [ option('persistent', _('Persistent /etc/rule-bot-client/data')), option('temporary', _('Temporary /tmp/rule-bot-client/data')), option('external', _('External mount')) ]);
-		storageMode.value = settings.storage.mode;
-		const external = E('input', { class: 'cbi-input-text', value: settings.storage.external_path || '', placeholder: '/mnt/usb/rule-bot-client' });
-		const endpoint = E('input', { class: 'cbi-input-text', value: settings.rule_bot.endpoint || '', placeholder: 'https://rule-bot.example/api/hidden/path' });
-		const token = E('input', { class: 'cbi-input-password', type: 'password', value: '', placeholder: settings.rule_bot.token_set ? _('Token configured; leave empty to preserve') : _('Paste token') });
-		const clearToken = E('input', { type: 'checkbox' });
-		token.addEventListener('input', function() {
-			if (token.value !== '')
-				clearToken.checked = false;
-		});
-		clearToken.addEventListener('change', function() {
-			if (clearToken.checked)
-				token.value = '';
-		});
-		const sendExisting = E('input', { type: 'checkbox' });
-		sendExisting.checked = !!settings.rule_bot.send_existing;
-		const proxy = E('input', { class: 'cbi-input-text', value: settings.rule_bot.proxy_url || '', placeholder: _('Optional') + ': http://127.0.0.1:7890', input: function() { settings.rule_bot.proxy_credentials_set = false; } });
-		const flush = E('input', { class: 'cbi-input-text', value: settings.flush_interval || '5s' });
-		const save = function() {
-			settings.enabled = enabled.checked;
-			settings.work_mode = workMode.value;
-			settings.domain_mode = domainMode.value;
-			settings.flush_interval = flush.value;
-			settings.storage.mode = storageMode.value;
-			settings.storage.external_path = external.value;
-			settings.rule_bot.enabled = workMode.value === 'rulebot';
-			settings.rule_bot.endpoint = endpoint.value;
-			settings.rule_bot.token = token.value;
-			settings.rule_bot.clear_token = clearToken.checked;
-			settings.rule_bot.send_existing = sendExisting.checked;
-			settings.rule_bot.proxy_url = proxy.value;
-			return api.save(settings).then(function() {
-				ui.addNotification(null, E('p', {}, _('Operation completed')), 'info');
-				location.reload();
-			}).catch(api.notifyError);
-		};
-		return E('div', {}, [
-			E('h2', {}, _('Rule-Bot Client') + ' - ' + _('Collection and Rule-Bot')),
-			row(_('Service master switch'), enabled, _('Turning this off saves the setting and stops the service. Turning it on validates the configuration and starts the service; the choice persists across reboot.')),
-			row(_('Work mode'), workMode, _('Rule-Bot is a single shared delivery state for all controller instances.')),
-			row(_('Domain mode'), domainMode),
-			row(_('Flush interval'), flush),
-			row(_('Storage mode'), storageMode, _('External storage is never replaced by overlay storage.')),
-			row(_('External data directory'), external),
-			E('h3', {}, 'Rule-Bot'),
-			row(_('Complete endpoint'), endpoint, _('Paste the complete endpoint including its non-root path.')),
-			row(_('Token'), token, _('Paste the Rule-Bot token directly. No separate token file is required.')),
-			row(_('Clear existing token'), clearToken),
-			row(_('Send existing domains'), sendExisting, _('Default is off to prevent historical bulk delivery.')),
-			row(_('Outbound proxy URL'), proxy),
-			E('div', { class: 'cbi-page-actions' }, E('button', { class: 'btn cbi-button-positive important', click: save }, _('Save and apply')))
-		]);
+	load: function() {
+		return L.hasViewPermission() ? api.configEdit() : api.config();
 	},
+
+	render: async function(settings) {
+		const container = E('div');
+		await this.renderForm(container, settings);
+		return container;
+	},
+
+	renderForm: async function(container, settings) {
+		const bot = settings.rule_bot;
+		const map = new form.JSONMap({
+			collection: { ...settings },
+			storage: { ...settings.storage },
+			delivery: { ...bot, work_mode: settings.work_mode }
+		}, _('Collection and Rule-Bot'));
+		map.readonly = !L.hasViewPermission();
+
+		const collection = map.section(form.NamedSection, 'collection', 'collection', _('Local collection'));
+		let o = collection.option(form.ListValue, 'domain_mode', _('Domain mode'),
+			_('For example, save example.co.uk instead of mail.example.co.uk to limit the detail stored locally.'));
+		o.value('registrable_domain', _('Registrable domain'));
+		o.value('hostname', _('Full hostname'));
+
+		w.flag(collection, 'include_failed_connections', _('Include failed connections'),
+			_('Collect domains from failed connections that matched the final MATCH rule.'));
+		o = w.flag(collection, 'include_single_label_hosts', _('Include single-label hosts'),
+			_('Also collect names without a dot, such as printer.'));
+		o.depends('domain_mode', 'hostname');
+		o = collection.option(form.Value, 'flush_interval', _('Flush interval'),
+			_('Write collected domains to disk every 100ms to 10m. The default is 5s.'));
+		o.rmempty = false;
+		o.placeholder = '5s';
+
+		const storage = map.section(form.NamedSection, 'storage', 'storage', _('Storage'));
+		o = storage.option(form.ListValue, 'mode', _('Storage mode'),
+			_('Changing storage does not move existing data. Temporary data is lost on reboot.'));
+		o.value('persistent', _('Persistent storage') + ' (/etc)');
+		o.value('temporary', _('Temporary storage') + ' (/tmp)');
+		o.value('external', _('External mount'));
+		o = storage.option(form.Value, 'external_path', _('External data directory'),
+			_('Use a mounted directory under /mnt. There is no fallback to internal storage.'));
+		o.placeholder = '/mnt/usb/rule-bot-client';
+		o.depends('mode', 'external');
+		o.rmempty = false;
+
+		const delivery = map.section(form.NamedSection, 'delivery', 'delivery', 'Rule-Bot');
+		o = delivery.option(form.ListValue, 'work_mode', _('Work mode'));
+		o.value('local', _('Local collection only'));
+		o.value('rulebot', _('Local collection and Rule-Bot'));
+		if (map.readonly) {
+			o = delivery.option(form.DummyValue, 'token_set', _('Token'));
+			o.cfgvalue = () => bot.token_set ? _('Configured') : _('Not configured');
+		}
+		else {
+			o = delivery.option(form.Value, 'endpoint', _('Complete endpoint'),
+				_('Include the full path. Domains accepted by the public Rule-Bot service may be published on GitHub.'));
+			o.placeholder = 'https://rule-bot.example/api/hidden/path';
+			o.depends('work_mode', 'rulebot');
+			o.rmempty = false;
+
+			o = delivery.option(form.Value, 'token', _('Token'));
+			o.password = true;
+			o.placeholder = bot.token_set ? _('Token configured; leave empty to preserve') : _('Paste token');
+			o.rmempty = !!bot.token_set;
+			o.depends('work_mode', 'rulebot');
+
+			if (bot.token_set) {
+				o = w.flag(delivery, 'clear_token', _('Clear existing token'),
+					_('Leave this unchecked to keep the token for later use.'));
+				o.depends('work_mode', 'local');
+			}
+			o = delivery.option(form.Value, 'proxy_url', _('Outbound proxy URL'), bot.proxy_credentials_set
+				? _('Saved proxy credentials are hidden. Enter the full URL with credentials to change the proxy.')
+				: _('Optional. Supports HTTP, HTTPS, SOCKS5 and SOCKS5H.'));
+			o.placeholder = 'http://127.0.0.1:7890';
+			o.depends('work_mode', 'rulebot');
+			if (bot.proxy_credentials_set) {
+				o = w.flag(delivery, 'clear_proxy_credentials', _('Remove saved proxy credentials'));
+				o.depends({ work_mode: 'rulebot', proxy_url: bot.proxy_url });
+			}
+		}
+		o = w.flag(delivery, 'send_existing', _('Send existing domains'),
+			_('Only applies before the first delivery. When re-enabled, delivery resumes from the saved position.'));
+		o.depends('work_mode', 'rulebot');
+
+		const node = await map.render();
+		dom.content(container, node);
+		if (map.readonly)
+			return;
+
+		const save = async () => {
+			try {
+				map.checkDepends();
+				await map.parse();
+				const local = collection.formvalue('collection');
+				const disk = storage.formvalue('storage');
+				const send = delivery.formvalue('delivery');
+				const ruleBot = { ...bot, enabled: send.work_mode === 'rulebot' };
+				if (ruleBot.enabled) {
+					ruleBot.endpoint = send.endpoint;
+					ruleBot.token = send.token;
+					ruleBot.proxy_url = send.proxy_url;
+					ruleBot.send_existing = send.send_existing === 'true';
+					if (send.proxy_url !== bot.proxy_url || send.clear_proxy_credentials === 'true')
+						ruleBot.proxy_credentials_set = false;
+				}
+				else {
+					ruleBot.clear_token = send.clear_token === 'true';
+				}
+
+				node.inert = true;
+				const result = await api.save({
+					...settings,
+					domain_mode: local.domain_mode,
+					flush_interval: local.flush_interval,
+					include_failed_connections: local.include_failed_connections === 'true',
+					include_single_label_hosts: local.domain_mode === 'hostname'
+						? local.include_single_label_hosts === 'true' : settings.include_single_label_hosts,
+					storage: { mode: disk.mode, external_path: disk.mode === 'external' ? disk.external_path : '' },
+					work_mode: send.work_mode,
+					rule_bot: ruleBot
+				});
+				await this.renderForm(container, result.config);
+				w.notice(_('Settings applied'));
+			}
+			catch (err) {
+				node.inert = false;
+				api.notifyError(err);
+			}
+		};
+
+		node.appendChild(E('div', { class: 'cbi-page-actions' }, [
+			w.button(_('Save and apply'), 'cbi-button-apply important', save), ' ',
+			w.button(_('Reset'), 'cbi-button-reset', () => this.renderForm(container, settings))
+		]));
+	},
+
 	handleSaveApply: null,
 	handleSave: null,
 	handleReset: null

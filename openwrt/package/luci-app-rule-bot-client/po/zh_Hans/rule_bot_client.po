@@ -1,7 +1,7 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: Rule-Bot Client\n"
-"PO-Revision-Date: 2026-08-07 17:20+0800\n"
+"PO-Revision-Date: 2026-12-12 16:48+0800\n"
 "Last-Translator: Rule-Bot Client maintainers\n"
 "Language-Team: Simplified Chinese\n"
 "Language: zh_CN\n"
@@ -10,38 +10,59 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
+msgid "(unsaved)"
+msgstr "（未保存）"
+
+msgid "%d domains"
+msgstr "%d 个域名"
+
+msgid "%d pending retries"
+msgstr "%d 项待重试"
+
+msgid "%d–%d of %d"
+msgstr "第 %d–%d 条，共 %d 条"
+
+msgid "%s free"
+msgstr "可用 %s"
+
+msgid "%s left to scan"
+msgstr "还有 %s 未扫描"
+
 msgid "Action"
 msgstr "操作"
-
-msgid "Adapter"
-msgstr "适配器"
 
 msgid "Add target"
 msgstr "添加目标"
 
-msgid "After sysupgrade, reinstall the single matching package or run /etc/rule-bot-client/recover.sh. The script detects apk/opkg and architecture; it never runs automatically."
-msgstr "sysupgrade 后请重装匹配的单包，或运行 /etc/rule-bot-client/recover.sh；脚本会识别 apk/opkg 与架构，且绝不会自动执行。"
+msgid "After a firmware upgrade, reinstall the matching package or run /etc/rule-bot-client/recover.sh manually."
+msgstr "固件升级后，请重新安装对应的软件包，或手动运行 /etc/rule-bot-client/recover.sh。"
 
-msgid "An offline controller may be saved; Rule-Bot Client will reconnect independently."
-msgstr "离线控制器也可保存；Rule-Bot 客户端会独立重连。"
+msgid "Also collect names without a dot, such as printer."
+msgstr "同时收集不带点号的主机名，例如 printer。"
 
-msgid "An explicit secret overrides automatic discovery. Clear it to use automatic discovery again."
-msgstr "显式密钥优先于自动发现的密钥。清除覆盖后，系统恢复自动发现。"
+msgid "Apply changes before testing edited targets."
+msgstr "应用更改后才能测试已修改的目标。"
 
-msgid "Automatic adapters"
-msgstr "自动适配器"
+msgid "Architecture"
+msgstr "架构"
+
+msgid "Automatic"
+msgstr "自动获取"
+
+msgid "Automatic updates"
+msgstr "自动更新"
 
 msgid "Backup and restore"
 msgstr "备份与恢复"
 
-msgid "Backups include UCI, credentials, certificates, exclusion list, persistent data, Rule-Bot state, and recovery script. Runtime-generated config, automatically discovered adapter secrets, and status are excluded."
-msgstr "备份包含 UCI、凭据、证书、排除清单、持久数据、Rule-Bot 状态和恢复脚本；不包含运行时配置、自动发现密钥与状态。"
+msgid "Backup archive"
+msgstr "备份文件"
 
-msgid "Backups contain credentials. Store downloaded archives securely."
-msgstr "备份包含凭据。请安全保管下载的归档文件。"
+msgid "Backup exceeds 4 MiB"
+msgstr "备份文件超过 4 MiB"
 
-msgid "bytes"
-msgstr "字节"
+msgid "Backup restored"
+msgstr "已恢复备份"
 
 msgid "CA already configured; leave empty to preserve"
 msgstr "已配置 CA；留空则保留"
@@ -49,11 +70,26 @@ msgstr "已配置 CA；留空则保留"
 msgid "Cancel"
 msgstr "取消"
 
-msgid "Choose a backup archive first."
-msgstr "请先选择备份文件。"
+msgid "Changing storage does not move existing data. Temporary data is lost on reboot."
+msgstr "切换存储位置不会迁移已有数据。重启后临时数据会丢失。"
 
-msgid "Clear domains and Rule-Bot state together? This cannot be undone."
-msgstr "同时清空域名与 Rule-Bot 状态？此操作无法撤销。"
+msgid "Check for updates"
+msgstr "检查更新"
+
+msgid "Check GitHub Releases daily at 04:17 router time and install the latest stable release. This setting takes effect immediately."
+msgstr "每天按路由器时间 04:17 检查 GitHub Releases，自动安装最新稳定版。开关立即生效。"
+
+msgid "Check the enabled controllers and their addresses."
+msgstr "请检查已启用的控制器及其地址。"
+
+msgid "Checking"
+msgstr "正在检查"
+
+msgid "Choose either a custom CA or skipped verification."
+msgstr "使用自定义 CA 时不能跳过证书验证。"
+
+msgid "Clear collected data"
+msgstr "清空收集记录"
 
 msgid "Clear existing CA"
 msgstr "清除现有 CA"
@@ -65,13 +101,22 @@ msgid "Clear existing token"
 msgstr "清除现有令牌"
 
 msgid "Clear secret override"
-msgstr "清除密钥覆盖"
+msgstr "恢复自动获取密钥"
 
-msgid "Clear safely"
-msgstr "安全清空"
+msgid "Clear the saved CA before switching to HTTP."
+msgstr "切换到 HTTP 前，请勾选“清除现有 CA”。"
+
+msgid "Cleared domains and delivery progress in the current storage location."
+msgstr "已清空当前存储位置的域名和发送进度。"
 
 msgid "Close"
 msgstr "关闭"
+
+msgid "Collect domains from failed connections that matched the final MATCH rule."
+msgstr "连接失败时，如果命中了最终的 MATCH 规则，也收集对应的域名。"
+
+msgid "Collected domains"
+msgstr "已收集的域名"
 
 msgid "Collection and Rule-Bot"
 msgstr "收集与 Rule-Bot"
@@ -80,7 +125,13 @@ msgid "complete"
 msgstr "完整"
 
 msgid "Complete endpoint"
-msgstr "完整接口地址"
+msgstr "提交地址"
+
+msgid "Completed"
+msgstr "已完成"
+
+msgid "Configured"
+msgstr "已设置"
 
 msgid "Connected"
 msgstr "已连接"
@@ -89,7 +140,7 @@ msgid "Controller secret"
 msgstr "控制器密钥"
 
 msgid "Controller secret override"
-msgstr "控制器密钥覆盖"
+msgstr "手动指定密钥"
 
 msgid "Controller URL"
 msgstr "控制器地址"
@@ -97,83 +148,128 @@ msgstr "控制器地址"
 msgid "Create backup"
 msgstr "创建备份"
 
-msgid "Credentials are stored with restricted permissions and are not returned by status or read-only RPC calls."
-msgstr "凭据使用受限权限保存，状态和只读 RPC 不会返回凭据。"
+msgid "Current version"
+msgstr "当前版本"
 
 msgid "Custom CA PEM"
 msgstr "自定义 CA PEM"
 
-msgid "Default is off to prevent historical bulk delivery."
-msgstr "默认关闭，避免批量投递历史记录。"
-
 msgid "Delete"
 msgstr "删除"
 
-msgid "Delete this target? Existing domains and Rule-Bot state will be kept."
-msgstr "删除此目标？已有域名与 Rule-Bot 状态会保留。"
+msgid "Delete %s? Collected domains and delivery progress will be kept."
+msgstr "确定删除“%s”吗？已收集的域名和发送进度会保留。"
+
+msgid "Delete target"
+msgstr "删除目标"
 
 msgid "Disconnected"
 msgstr "未连接"
-
-msgid "Disabled"
-msgstr "已关闭"
-
-msgid "Discovery"
-msgstr "发现结果"
 
 msgid "Display name"
 msgstr "显示名称"
 
 msgid "Domain mode"
-msgstr "域名模式"
+msgstr "域名保存方式"
 
-msgid "Download"
-msgstr "下载"
+msgid "Done"
+msgstr "完成"
+
+msgid "Download all domains"
+msgstr "下载全部域名"
+
+msgid "Download backup"
+msgstr "下载备份"
+
+msgid "Downloading"
+msgstr "正在下载"
 
 msgid "Edit"
 msgstr "编辑"
 
+msgid "Edit target"
+msgstr "编辑目标"
+
+msgid "Enable %s"
+msgstr "启用 %s"
+
+msgid "Enable at least one target or stop collection on the Overview page first."
+msgstr "请至少启用一个监听目标，或先在概览页关闭服务。"
+
+msgid "Enable service"
+msgstr "启用服务"
+
 msgid "Enabled"
 msgstr "启用"
 
+msgid "Enter a controller address such as http://192.168.1.2:9090."
+msgstr "请输入控制器地址，例如 http://192.168.1.2:9090。"
+
 msgid "Events"
 msgstr "事件数"
-
-msgid "Error recorded"
-msgstr "已记录错误"
 
 msgid "External data directory"
 msgstr "外部数据目录"
 
 msgid "External mount"
-msgstr "外部挂载"
+msgstr "外部挂载目录"
 
-msgid "External storage"
-msgstr "外部存储"
+msgid "Failed"
+msgstr "失败"
 
-msgid "External storage is never replaced by overlay storage."
-msgstr "外部存储缺失时绝不会静默回退到 Overlay。"
+msgid "Firmware upgrades"
+msgstr "固件升级"
 
 msgid "Flush interval"
-msgstr "刷盘间隔"
+msgstr "写入间隔"
+
+msgid "For example, save example.co.uk instead of mail.example.co.uk to limit the detail stored locally."
+msgstr "选择可注册域名时，mail.example.co.uk 只会保存为 example.co.uk。"
 
 msgid "Full hostname"
 msgstr "完整主机名"
 
+msgid "Include failed connections"
+msgstr "收集失败连接的域名"
+
+msgid "Include single-label hosts"
+msgstr "收集单标签主机名"
+
+msgid "Include the full path. Domains accepted by the public Rule-Bot service may be published on GitHub."
+msgstr "请填写包含完整路径的提交地址。公共 Rule-Bot 收录的域名可能会在 GitHub 上公开。"
+
 msgid "incomplete"
 msgstr "不完整"
 
-msgid "Instance"
-msgstr "实例"
+msgid "Install update"
+msgstr "安装更新"
+
+msgid "Installing"
+msgstr "正在安装"
 
 msgid "Last event"
-msgstr "最后事件"
+msgstr "最近事件"
+
+msgid "Latest version"
+msgstr "最新版本"
+
+msgid "Leave the override unset to use the automatically discovered secret."
+msgstr "未手动指定时，自动读取控制器密钥。"
+
+msgid "Leave this unchecked to keep the token for later use."
+msgstr "保留令牌可在下次开启发送时继续使用。"
+
+msgid "Listening target"
+msgstr "监听目标"
 
 msgid "Listening targets"
 msgstr "监听目标"
 
+msgid "Local collection"
+msgstr "本地收集"
+
 msgid "Local collection and Rule-Bot"
-msgstr "本地收集并提交 Rule-Bot"
+msgstr "本地收集并发送到 Rule-Bot"
 
 msgid "Local collection only"
 msgstr "仅本地收集"
@@ -184,32 +280,50 @@ msgstr "本地结果"
 msgid "Logs and diagnostics"
 msgstr "日志与诊断"
 
-msgid "Manual Mihomo controllers"
-msgstr "手工 Mihomo 控制器"
+msgid "Manage targets and test connections"
+msgstr "管理监听目标并测试连接"
 
-msgid "Nikki TLS settings"
-msgstr "Nikki TLS 设置"
+msgid "Mihomo controllers"
+msgstr "Mihomo 控制器"
+
+msgid "Mihomo version"
+msgstr "Mihomo 版本"
+
+msgid "Next page"
+msgstr "下一页"
+
+msgid "Next retry at %s"
+msgstr "下次重试时间 %s"
 
 msgid "No collected domains"
 msgstr "尚未收集域名"
 
+msgid "No enabled targets"
+msgstr "尚未启用监听目标"
+
 msgid "No logs"
 msgstr "暂无日志"
 
-msgid "No manual targets"
-msgstr "暂无手工目标"
+msgid "No matching domains"
+msgstr "没有匹配的域名"
 
-msgid "No runtime status yet"
-msgstr "尚无运行状态"
+msgid "No output file yet"
+msgstr "尚未生成域名文件"
 
-msgid "No secret configured"
-msgstr "未配置密钥"
+msgid "Not checked"
+msgstr "尚未检查"
 
-msgid "OpenClash, Nikki, and multiple manual controllers may be enabled in any combination."
-msgstr "OpenClash、Nikki 与多个手工控制器可任意组合启用。"
+msgid "Not configured"
+msgstr "未设置"
 
-msgid "Operation completed"
-msgstr "操作已完成"
+msgid "Only applies before the first delivery. When re-enabled, delivery resumes from the saved position."
+msgstr "仅在首次启用时生效。停用后再开启，会从上次保存的位置继续发送。"
+
+msgid "Only domains handled by the final MATCH rule are collected."
+msgstr "只收集由最终 MATCH 规则处理的域名。"
+
+msgid "OpenClash and Nikki are detected locally. Add a target for each additional controller."
+msgstr "可自动发现本机的 OpenClash 和 Nikki。其他 Mihomo 控制器请手动添加。"
 
 msgid "Operation failed"
 msgstr "操作失败"
@@ -217,215 +331,17 @@ msgstr "操作失败"
 msgid "Optional"
 msgstr "可选"
 
+msgid "Optional. Supports HTTP, HTTPS, SOCKS5 and SOCKS5H."
+msgstr "可选，支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。"
+
 msgid "Outbound proxy URL"
 msgstr "出站代理地址"
 
-msgid "Override configured; leave empty to preserve"
-msgstr "已配置覆盖密钥；留空则保留"
-
-msgid "Output"
-msgstr "输出"
+msgid "Override"
+msgstr "手动指定"
 
 msgid "Overview"
 msgstr "概览"
-
-msgid "Paste the complete endpoint including its non-root path."
-msgstr "粘贴包含非根路径的完整接口地址。"
-
-msgid "Paste Controller secret"
-msgstr "粘贴控制器密钥"
-
-msgid "Paste the Controller secret directly. No separate secret file is required."
-msgstr "直接粘贴控制器密钥，无需另建密钥文件。"
-
-msgid "Paste the Rule-Bot token directly. No separate token file is required."
-msgstr "直接粘贴 Rule-Bot 令牌（Token），无需另建令牌文件。"
-
-msgid "Paste token"
-msgstr "粘贴令牌（Token）"
-
-msgid "Persistent /etc/rule-bot-client/data"
-msgstr "持久化 /etc/rule-bot-client/data"
-
-msgid "Persistent storage"
-msgstr "持久化存储"
-
-msgid "Recent error"
-msgstr "最近错误"
-
-msgid "Recent service logs"
-msgstr "最近服务日志"
-
-msgid "Refresh"
-msgstr "刷新"
-
-msgid "Registrable domain"
-msgstr "可注册域名"
-
-msgid "Reload"
-msgstr "重新加载"
-
-msgid "Restart"
-msgstr "重启"
-
-msgid "Restore backup"
-msgstr "恢复备份"
-
-msgid "Restore this Rule-Bot Client backup and reload the service?"
-msgstr "恢复此 Rule-Bot 客户端备份并重新加载服务？"
-
-msgid "Rule-Bot is a single shared delivery state for all controller instances."
-msgstr "所有控制器实例共享唯一的 Rule-Bot 投递状态。"
-
-msgid "Rule-Bot Client"
-msgstr "Rule-Bot 客户端"
-
-msgid "Rule-Bot Client backend error"
-msgstr "Rule-Bot 客户端后端错误"
-
-msgid "Running"
-msgstr "运行中"
-
-msgid "Sanitized status"
-msgstr "脱敏状态"
-
-msgid "Save"
-msgstr "保存"
-
-msgid "Save and apply"
-msgstr "保存并应用"
-
-msgid "Search"
-msgstr "搜索"
-
-msgid "Search is bounded and reads only the fixed active output path."
-msgstr "搜索有数量边界，且只读取固定的当前输出路径。"
-
-msgid "Secret configured"
-msgstr "已配置密钥"
-
-msgid "Secret configured; leave empty to preserve"
-msgstr "已配置密钥；留空则保留"
-
-msgid "Secret"
-msgstr "密钥"
-
-msgid "Send existing domains"
-msgstr "发送已有域名"
-
-msgid "Service disabled"
-msgstr "服务已关闭"
-
-msgid "Service enabled"
-msgstr "服务已开启"
-
-msgid "Service master switch"
-msgstr "服务总开关"
-
-msgid "Service status"
-msgstr "服务状态"
-
-msgid "Skip certificate verification"
-msgstr "跳过证书验证"
-
-msgid "State"
-msgstr "状态"
-
-msgid "Stopped"
-msgstr "已停止"
-
-msgid "Storage"
-msgstr "存储"
-
-msgid "Storage mode"
-msgstr "存储模式"
-
-msgid "Temporary /tmp/rule-bot-client/data"
-msgstr "临时 /tmp/rule-bot-client/data"
-
-msgid "Temporary storage"
-msgstr "临时存储"
-
-msgid "Technical details"
-msgstr "技术详情"
-
-msgid "Test connection"
-msgstr "测试连接"
-
-msgid "TLS server name"
-msgstr "TLS 服务器名称"
-
-msgid "TLS"
-msgstr "TLS"
-
-msgid "Token"
-msgstr "令牌（Token）"
-
-msgid "Token configured; leave empty to preserve"
-msgstr "已配置令牌；留空则保留"
-
-msgid "Turning this off saves the setting and stops the service. Turning it on validates the configuration and starts the service; the choice persists across reboot."
-msgstr "关闭会保存设置并停止服务；开启会校验配置并启动服务，路由器重启后仍保持该选择。"
-
-msgid "Upgrade identity"
-msgstr "升级身份"
-
-msgid "Unavailable"
-msgstr "不可用"
-
-msgid "Use Nikki TLS controller"
-msgstr "使用 Nikki TLS 控制器"
-
-msgid "Use automatically discovered secret"
-msgstr "使用自动发现的密钥"
-
-msgid "Waiting"
-msgstr "等待中"
-
-msgid "Work mode"
-msgstr "工作模式"
-
-msgid "sysupgrade keep.d"
-msgstr "sysupgrade 保留清单（keep.d）"
-
-msgid "Architecture"
-msgstr "架构"
-
-msgid "Automatic updates"
-msgstr "自动更新"
-
-msgid "Check for updates"
-msgstr "检查更新"
-
-msgid "Checking"
-msgstr "正在检查"
-
-msgid "Completed"
-msgstr "已完成"
-
-msgid "Current version"
-msgstr "当前版本"
-
-msgid "Downloading"
-msgstr "正在下载"
-
-msgid "Failed"
-msgstr "失败"
-
-msgid "Install update"
-msgstr "安装更新"
-
-msgid "Installing"
-msgstr "正在安装"
-
-msgid "Last checked"
-msgstr "最近检查时间"
-
-msgid "Latest version"
-msgstr "最新版本"
-
-msgid "Not checked"
-msgstr "尚未检查"
 
 msgid "Package manager"
 msgstr "软件包管理器"
@@ -433,17 +349,170 @@ msgstr "软件包管理器"
 msgid "Package size"
 msgstr "软件包大小"
 
+msgid "Paste token"
+msgstr "粘贴令牌（Token）"
+
+msgid "Permanently delete all domains and delivery progress in the current storage location? This includes domains outside the search results. Other storage locations are unaffected."
+msgstr "确定永久删除当前存储位置的所有域名和发送进度吗？未出现在搜索结果里的域名也会被删除。其他存储位置的数据不受影响。"
+
+msgid "Persistent storage"
+msgstr "持久化存储"
+
+msgid "Prefer the Nikki TLS controller"
+msgstr "优先使用 Nikki 的 TLS 接口"
+
+msgid "Previous page"
+msgstr "上一页"
+
+msgid "Recent error"
+msgstr "最近错误"
+
+msgid "Recent service logs"
+msgstr "最近的服务日志"
+
+msgid "Refresh"
+msgstr "刷新"
+
+msgid "Refresh failed. Showing the last known status."
+msgstr "刷新失败，当前显示上次获取的状态。"
+
+msgid "Registrable domain"
+msgstr "可注册域名"
+
+msgid "Remove saved proxy credentials"
+msgstr "删除已保存的代理账号和密码"
+
+msgid "Reset"
+msgstr "重置"
+
+msgid "Restart"
+msgstr "重启"
+
+msgid "Restore %s? This replaces settings, credentials, collected domains and delivery progress. The service will follow the restored settings."
+msgstr "确定恢复“%s”吗？这会覆盖当前配置、凭据、域名和发送进度。服务将按恢复后的配置启动或停止。"
+
+msgid "Restore backup"
+msgstr "恢复备份"
+
 msgid "Rolled back"
 msgstr "已回滚"
 
 msgid "Rolling back"
 msgstr "正在回滚"
 
+msgid "Rule-Bot Client"
+msgstr "Rule-Bot 客户端"
+
+msgid "Rule-Bot Client backend error"
+msgstr "Rule-Bot 客户端后端错误"
+
+msgid "Rule-Bot delivery"
+msgstr "Rule-Bot 发送状态"
+
+msgid "Running"
+msgstr "运行中"
+
+msgid "Save and apply"
+msgstr "保存并应用"
+
+msgid "Saved proxy credentials are hidden. Enter the full URL with credentials to change the proxy."
+msgstr "已隐藏代理凭据。更换代理时，请填写包含凭据的完整地址。"
+
+msgid "Search"
+msgstr "搜索"
+
+msgid "Search domains"
+msgstr "搜索域名"
+
+msgid "Secret"
+msgstr "密钥"
+
+msgid "Secret configured; leave empty to preserve"
+msgstr "已配置密钥；留空则保留"
+
+msgid "Select a Rule-Bot Client .tar.gz archive up to 4 MiB."
+msgstr "请选择 Rule-Bot 客户端生成的 .tar.gz 备份文件，最大 4 MiB。"
+
+msgid "Send existing domains"
+msgstr "首次发送已有域名"
+
+msgid "Service status"
+msgstr "服务状态"
+
+msgid "Settings applied"
+msgstr "设置已应用"
+
+msgid "Show error"
+msgstr "查看错误"
+
+msgid "Skip certificate verification"
+msgstr "跳过证书验证"
+
 msgid "Software update"
 msgstr "软件更新"
 
+msgid "Start"
+msgstr "启动"
+
+msgid "Starts or stops collection immediately and keeps this setting across reboots."
+msgstr "开关立即生效，重启后仍保留此设置。"
+
+msgid "State"
+msgstr "状态"
+
+msgid "Status updated"
+msgstr "状态更新时间"
+
+msgid "Stopped"
+msgstr "已停止"
+
+msgid "Storage"
+msgstr "数据存储"
+
+msgid "Storage mode"
+msgstr "存储位置"
+
+msgid "System information"
+msgstr "系统信息"
+
+msgid "sysupgrade keep.d"
+msgstr "固件升级保留清单"
+
+msgid "Technical details"
+msgstr "技术详情"
+
+msgid "Temporary storage"
+msgstr "临时存储"
+
+msgid "Test connection"
+msgstr "测试连接"
+
+msgid "Test duration"
+msgstr "测试耗时"
+
+msgid "The archive contains settings, saved credentials, certificates, exclusions, collected domains and delivery progress. Keep it private."
+msgstr "备份包含配置、已保存的凭据、证书、排除列表、域名和发送进度。请妥善保管，避免泄露。"
+
+msgid "The service is enabled but stopped."
+msgstr "服务已启用，但未运行。"
+
 msgid "The service may restart during installation. Configuration and collected data are preserved."
 msgstr "安装期间服务可能重启。配置和已收集的数据会保留。"
+
+msgid "This disables server identity checks. Use a trusted CA whenever possible."
+msgstr "跳过验证后无法确认服务器身份。建议使用可信的 CA 证书。"
+
+msgid "TLS server name"
+msgstr "TLS 服务器名称"
+
+msgid "Token"
+msgstr "令牌（Token）"
+
+msgid "Token configured; leave empty to preserve"
+msgstr "已配置令牌；留空则保留"
+
+msgid "Unavailable"
+msgstr "不可用"
 
 msgid "Unknown"
 msgstr "未知"
@@ -454,20 +523,35 @@ msgstr "已是最新版本"
 msgid "Update available"
 msgstr "发现新版本"
 
+msgid "Update settings"
+msgstr "更新设置"
+
 msgid "Update status"
 msgstr "更新状态"
-
-msgid "Updates are checked against the latest stable GitHub Release. No OpenWrt package feed is used."
-msgstr "更新检查以 GitHub 最新稳定版 Release 为准，不使用 OpenWrt 软件源。"
-
-msgid "Backup exceeds 4 MiB"
-msgstr "备份文件超过 4 MiB"
 
 msgid "Upload failed"
 msgstr "上传失败"
 
-msgid "Previous page"
-msgstr "上一页"
+msgid "Use a mounted directory under /mnt. There is no fallback to internal storage."
+msgstr "请使用 /mnt 下的已挂载目录。挂载不可用时，服务不会改用路由器内部存储。"
 
-msgid "Next page"
-msgstr "下一页"
+msgid "Use HTTP or HTTPS without a path. The controller may be offline when you save."
+msgstr "填写 HTTP 或 HTTPS 地址，不带路径。控制器离线时也可以保存。"
+
+msgid "Version information"
+msgstr "版本信息"
+
+msgid "View domains"
+msgstr "查看域名"
+
+msgid "Waiting"
+msgstr "等待中"
+
+msgid "Work mode"
+msgstr "工作模式"
+
+msgid "Write access is required to download or restore a backup."
+msgstr "下载和恢复备份需要写入权限。"
+
+msgid "Write collected domains to disk every 100ms to 10m. The default is 5s."
+msgstr "每隔多久将域名写入文件。允许 100ms 到 10m，默认 5s。"

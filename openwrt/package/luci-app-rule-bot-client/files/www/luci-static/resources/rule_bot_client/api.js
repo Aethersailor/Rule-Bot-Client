@@ -5,26 +5,33 @@
 'require ui';
 'require baseclass';
 
+function declare(method, params) {
+	return rpc.declare({ object: 'luci.rule_bot_client', method: method, params: params, reject: true });
+}
+
 const calls = {
-	config: rpc.declare({ object: 'luci.rule_bot_client', method: 'config' }),
-	status: rpc.declare({ object: 'luci.rule_bot_client', method: 'status' }),
-	probe: rpc.declare({ object: 'luci.rule_bot_client', method: 'probe', params: [ 'id' ] }),
-	domains: rpc.declare({ object: 'luci.rule_bot_client', method: 'domains', params: [ 'query', 'offset', 'limit' ] }),
-	logs: rpc.declare({ object: 'luci.rule_bot_client', method: 'logs' }),
-	upgrade: rpc.declare({ object: 'luci.rule_bot_client', method: 'upgrade' }),
-	updateStatus: rpc.declare({ object: 'luci.rule_bot_client', method: 'update_status' }),
-	updateCheck: rpc.declare({ object: 'luci.rule_bot_client', method: 'update_check' }),
-	updateConfig: rpc.declare({ object: 'luci.rule_bot_client', method: 'update_config', params: [ 'enabled' ] }),
-	updateStart: rpc.declare({ object: 'luci.rule_bot_client', method: 'update_start' }),
-	save: rpc.declare({ object: 'luci.rule_bot_client', method: 'save', params: [ 'payload' ] }),
-	clear: rpc.declare({ object: 'luci.rule_bot_client', method: 'clear', params: [ 'confirm' ] }),
-	restoreUpload: rpc.declare({ object: 'luci.rule_bot_client', method: 'restore_upload', params: [ 'id' ] }),
-	service: rpc.declare({ object: 'luci.rule_bot_client', method: 'service', params: [ 'action' ] })
+	config: declare('config'),
+	configEdit: declare('config_edit'),
+	status: declare('status'),
+	probe: declare('probe', [ 'id' ]),
+	domains: declare('domains', [ 'query', 'offset', 'limit' ]),
+	logs: declare('logs'),
+	upgrade: declare('upgrade'),
+	updateStatus: declare('update_status'),
+	updateCheck: declare('update_check'),
+	updateConfig: declare('update_config', [ 'enabled' ]),
+	updateStart: declare('update_start'),
+	save: declare('save', [ 'payload' ]),
+	clear: declare('clear', [ 'confirm' ]),
+	restoreUpload: declare('restore_upload', [ 'id' ]),
+	service: declare('service', [ 'action' ])
 };
 
 function checked(promise) {
 	return Promise.resolve(promise).then(function(result) {
-		if (result && result.ok === false) {
+		if (!result || typeof result !== 'object')
+			throw new Error(_('Rule-Bot Client backend error'));
+		if (result.ok === false) {
 			const error = new Error(_('Operation failed'));
 			error.detail = result.error || _('Rule-Bot Client backend error');
 			error.code = result.error_code || 'backend_error';
@@ -37,21 +44,25 @@ function checked(promise) {
 function errorNodes(error) {
 	const summary = (error && error.message) || _('Operation failed');
 	const detail = error && error.detail;
-	const nodes = [ E('p', {}, summary) ];
+	const nodes = [ E('p', {}, [ summary ]) ];
 	if (detail && detail !== summary)
-		nodes.push(detailNode(_('Technical details'), detail));
+		nodes.push(E('pre', { style: 'white-space: pre-wrap; overflow-wrap: anywhere' }, [ detail ]));
 	return nodes;
 }
 
 function detailNode(summary, detail) {
 	return E('details', {}, [
-		E('summary', {}, summary),
-		E('pre', { style: 'white-space: pre-wrap' }, String(detail))
+		E('summary', {}, [ summary ]),
+		E('pre', { style: 'white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto' }, [ String(detail) ])
 	]);
 }
 
 function notifyError(error) {
-	ui.addNotification(null, E('div', {}, errorNodes(error)), 'error');
+	const message = E('div', {}, errorNodes(error));
+	if (ui.addTimeLimitedNotification)
+		ui.addNotification(null, message, 'error');
+	else
+		ui.addNotification(null, message, 0, 'error');
 }
 
 function download(filename, content, mime) {
@@ -63,8 +74,6 @@ function download(filename, content, mime) {
 	anchor.remove();
 	setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
 }
-
-calls.configEdit = rpc.declare({ object: 'luci.rule_bot_client', method: 'config_edit' });
 
 return baseclass.extend({
 	notifyError: notifyError,
