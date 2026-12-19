@@ -756,11 +756,8 @@ func (b Backend) startUpdateWorker() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer null.Close()
+	// Leave the standard streams unset so os/exec connects them to the
+	// null device. Only the handoff pipe is shared with the caller.
 	command := exec.Command(executable, "update_worker")
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -769,9 +766,6 @@ func (b Backend) startUpdateWorker() (map[string]any, error) {
 	defer reader.Close()
 	command.ExtraFiles = []*os.File{writer}
 	command.Env = append(os.Environ(), "RULE_BOT_CLIENT_UPDATE_NOTIFY=1")
-	command.Stdin = null
-	command.Stdout = null
-	command.Stderr = null
 	if err := command.Start(); err != nil {
 		writer.Close()
 		return nil, err
