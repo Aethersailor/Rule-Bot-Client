@@ -22,7 +22,6 @@ func main() {
 }
 
 func run() int {
-	client.CleanupClientUpdateTemp()
 	configPath := flag.String("config", defaultConfigPath(), "path to the JSON configuration file")
 	check := flag.Bool("check", false, "validate configuration and referenced credential/TLS files, then exit")
 	version := flag.Bool("version", false, "print version information and exit")
@@ -109,12 +108,12 @@ func defaultConfigPath() string {
 
 func runClient(ctx context.Context, cfg client.Config, configPath string, logger *log.Logger) error {
 	if runtime.GOOS != "windows" || !cfg.AutoUpdate {
-		return client.Run(ctx, cfg, logger)
+		return client.RunWithReady(ctx, cfg, logger, client.CleanupClientUpdateTemp)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	result := make(chan error, 1)
-	go func() { result <- client.Run(runCtx, cfg, logger) }()
+	go func() { result <- client.RunWithReady(runCtx, cfg, logger, client.CleanupClientUpdateTemp) }()
 	prepared := make(chan *client.PreparedClientUpdate, 1)
 	go func() {
 		initialDelay := 5 * time.Second

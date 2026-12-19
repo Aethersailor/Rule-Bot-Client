@@ -152,6 +152,10 @@ sh /tmp/install-rule-bot-client-openwrt.sh
 
 安装完成后，打开「服务 → Rule-Bot Client」。首次连接和验证步骤见 [OpenWrt 使用指南](https://github.com/Aethersailor/Rule-Bot-Client/wiki/OpenWrt-%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97)。
 
+升级时保留原配置和数据目录。如果旧版更新器提示 `unrecognized option 'force-reinstall'`，请使用上面的安装脚本原地升级，无需卸载。升级前打开的页面如提示配置已变化，请刷新后核对再保存。
+
+「备份与恢复」提供完整备份和仅配置备份，两者都含凭据。仅恢复配置会保留各存储位置已有的域名和发送进度。完整备份的压缩包及解包后文件合计各限 4 MiB。大清单可以从「本地结果」直接下载。单独下载的清单不包含发送进度。
+
 <a id="怎样确认已经正常工作"></a>
 ## 🔎 怎样确认已经正常工作
 

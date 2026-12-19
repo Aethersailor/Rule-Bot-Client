@@ -195,6 +195,10 @@ func (c *controllerInstance) openLogs(ctx context.Context) (io.ReadCloser, error
 		_ = response.Body.Close()
 		return nil, &statusError{code: response.StatusCode, text: http.StatusText(response.StatusCode)}
 	}
+	if response.ContentLength == 0 {
+		_ = response.Body.Close()
+		return nil, io.EOF
+	}
 	return response.Body, nil
 }
 
@@ -207,34 +211,86 @@ func (c *controllerInstance) snapshot(ctx context.Context, includeSingleLabel bo
 	if response.StatusCode != http.StatusOK {
 		return &statusError{code: response.StatusCode, text: http.StatusText(response.StatusCode)}
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxConnectionsSnapshot+1))
-	if err != nil {
-		return fmt.Errorf("read connections snapshot: %w", err)
-	}
-	if len(data) > maxConnectionsSnapshot {
+	if response.ContentLength > maxConnectionsSnapshot {
 		return errors.New("connections snapshot exceeds 16 MiB")
 	}
-	var snapshot struct {
-		Connections []struct {
-			Metadata struct {
-				Host string `json:"host"`
-			} `json:"metadata"`
-			Rule string `json:"rule"`
-		} `json:"connections"`
+	body := &io.LimitedReader{R: response.Body, N: maxConnectionsSnapshot + 1}
+	domains, err := decodeSnapshot(json.NewDecoder(body), includeSingleLabel)
+	if body.N == 0 {
+		return errors.New("connections snapshot exceeds 16 MiB")
 	}
-	if err := json.Unmarshal(data, &snapshot); err != nil {
+	if err != nil {
 		return fmt.Errorf("decode connections snapshot: %w", err)
 	}
-	for _, connection := range snapshot.Connections {
-		if connection.Rule != "Match" {
-			continue
-		}
-		domain, ok := normalizeDomain(connection.Metadata.Host, includeSingleLabel)
-		if ok && !submit(domain) {
+	for _, domain := range domains {
+		if !submit(domain) {
 			return nil
 		}
 	}
 	return nil
+}
+
+// Decode one connection at a time. Keep only matching hosts and submit
+// nothing until the entire response has passed JSON and size validation.
+func decodeSnapshot(decoder *json.Decoder, includeSingleLabel bool) ([]string, error) {
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('{') {
+		return nil, errors.New("expected a JSON object")
+	}
+	var domains []string
+	for decoder.More() {
+		field, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, ok := field.(string)
+		if !ok || !strings.EqualFold(name, "connections") {
+			var ignored json.RawMessage
+			if err := decoder.Decode(&ignored); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		domains = nil
+		start, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		if start == nil {
+			continue
+		}
+		if start != json.Delim('[') {
+			return nil, errors.New("expected a connections array")
+		}
+		type record struct {
+			Metadata struct {
+				Host string `json:"host"`
+			} `json:"metadata"`
+			Rule string `json:"rule"`
+		}
+		var connection record
+		for decoder.More() {
+			connection = record{}
+			if err := decoder.Decode(&connection); err != nil {
+				return nil, err
+			}
+			if connection.Rule == "Match" {
+				if domain, ok := normalizeDomain(connection.Metadata.Host, includeSingleLabel); ok {
+					domains = append(domains, domain)
+				}
+			}
+		}
+		if _, err := decoder.Token(); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("unexpected trailing data")
+	}
+	return domains, nil
 }
 
 func (c *controllerInstance) close() {

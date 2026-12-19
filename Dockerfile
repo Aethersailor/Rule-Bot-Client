@@ -29,7 +29,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       -ldflags="-s -w -buildid= \
         -X github.com/Aethersailor/Rule-Bot-Client/internal/client.BuildVersion=$VERSION \
         -X github.com/Aethersailor/Rule-Bot-Client/internal/client.BuildCommit=$COMMIT \
-        -X github.com/Aethersailor/Rule-Bot-Client/internal/client.BuildDate=$BUILD_DATE" \
+        -X github.com/Aethersailor/Rule-Bot-Client/internal/client.BuildDate=$BUILD_DATE \
+        -X github.com/Aethersailor/Rule-Bot-Client/internal/client.BuildTarget=container-$TARGETOS-$TARGETARCH$TARGETVARIANT" \
       -o /out/rule-bot-client ./cmd/rule-bot-client
 
 FROM scratch

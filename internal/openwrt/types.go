@@ -19,6 +19,7 @@ const (
 )
 
 type Settings struct {
+	Revision                 string   `json:"revision,omitempty"`
 	SchemaVersion            int      `json:"schema_version"`
 	Enabled                  bool     `json:"enabled"`
 	WorkMode                 string   `json:"work_mode"`
@@ -84,21 +85,23 @@ type AdapterStatus struct {
 }
 
 type ServiceStatus struct {
-	Version        int                      `json:"version"`
-	Service        string                   `json:"service"`
-	GeneratedAt    time.Time                `json:"generated_at"`
-	Config         Settings                 `json:"config"`
-	Adapters       map[string]AdapterStatus `json:"adapters"`
-	DiscoveryError string                   `json:"discovery_error,omitempty"`
-	Runtime        map[string]any           `json:"runtime,omitempty"`
-	Output         map[string]any           `json:"output"`
-	RuleBot        map[string]any           `json:"rule_bot"`
-	Storage        map[string]any           `json:"storage"`
+	InstalledVersion string                   `json:"installed_version"`
+	Version          int                      `json:"version"`
+	Service          string                   `json:"service"`
+	GeneratedAt      time.Time                `json:"generated_at"`
+	Config           Settings                 `json:"config"`
+	Adapters         map[string]AdapterStatus `json:"adapters"`
+	DiscoveryError   string                   `json:"discovery_error,omitempty"`
+	Runtime          map[string]any           `json:"runtime,omitempty"`
+	Output           map[string]any           `json:"output"`
+	RuleBot          map[string]any           `json:"rule_bot"`
+	Storage          map[string]any           `json:"storage"`
 }
 
 type SaveResponse struct {
-	OK     bool     `json:"ok"`
-	Config Settings `json:"config"`
+	Changed bool     `json:"changed"`
+	OK      bool     `json:"ok"`
+	Config  Settings `json:"config"`
 }
 
 func DefaultSettings() Settings {

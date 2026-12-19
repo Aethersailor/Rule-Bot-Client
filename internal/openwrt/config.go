@@ -2,6 +2,7 @@ package openwrt
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
@@ -10,7 +11,7 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"path/filepath"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,14 +20,46 @@ import (
 
 var sourceIDPattern = regexp.MustCompile(`^(?:openclash|nikki|src_[a-f0-9]{8})$`)
 
+const settingsPath = "/etc/config/rule_bot_client"
+
 func LoadSettings(root string) (Settings, error) {
-	path := rooted(root, "/etc/config/rule_bot_client")
-	config, err := loadUCI(path)
+	path := rooted(root, settingsPath)
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return DefaultSettings(), nil
+		settings := DefaultSettings()
+		settings.Revision = "new"
+		return settings, nil
 	}
 	if err != nil {
+		return Settings{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return Settings{}, errors.New("Rule-Bot Client UCI must be a regular file")
+	}
+	config, err := loadUCI(path)
+	if err != nil {
 		return Settings{}, fmt.Errorf("read Rule-Bot Client UCI: %w", err)
+	}
+	// Atomic replacements change file identities even when only a token
+	// changes. Never expose hashes of passwords or tokens to read-only RPCs.
+	revision := sha256.New()
+	addFileRevision := func(fi os.FileInfo) {
+		fmt.Fprintf(revision, "%s:%s:%d:%d;", fi.Name(), fileIdentity(fi), fi.Size(), fi.ModTime().UnixNano())
+	}
+	addFileRevision(info)
+	credential := func(logical string) (bool, error) {
+		fi, err := os.Lstat(rooted(root, logical))
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !fi.Mode().IsRegular() {
+			return false, fmt.Errorf("credential %s must be a regular file", logical)
+		}
+		addFileRevision(fi)
+		return fi.Size() > 0, nil
 	}
 	settings := DefaultSettings()
 	settings.Sources = nil
@@ -35,9 +68,8 @@ func LoadSettings(root string) (Settings, error) {
 		main = config.section("main", "")
 	}
 	if main != nil {
-		settings.SchemaVersion = intOption(main, "schema_version")
-		if settings.SchemaVersion == 0 {
-			settings.SchemaVersion = 1
+		if version, ok := main.Options["schema_version"]; ok && strings.TrimSpace(version) != strconv.Itoa(SchemaVersion) {
+			return Settings{}, fmt.Errorf("unsupported Rule-Bot Client UCI schema %q", version)
 		}
 		settings.Enabled = boolOption(main, "enabled", true)
 		settings.WorkMode = stringOption(main, "work_mode", WorkModeLocal)
@@ -66,12 +98,22 @@ func LoadSettings(root string) (Settings, error) {
 		if source.Name == "" {
 			source.Name = source.ID
 		}
-		source.SecretSet = regularNonempty(rooted(root, sourceSecretPath(source.ID)))
-		source.CASet = regularNonempty(rooted(root, sourceCAPath(source.ID)))
 		settings.Sources = append(settings.Sources, source)
 	}
 	if len(settings.Sources) == 0 {
 		settings.Sources = DefaultSettings().Sources
+	}
+	for i := range settings.Sources {
+		source := &settings.Sources[i]
+		if !sourceIDPattern.MatchString(source.ID) {
+			return Settings{}, fmt.Errorf("invalid UCI source ID %q", source.ID)
+		}
+		if source.SecretSet, err = credential(sourceSecretPath(source.ID)); err != nil {
+			return Settings{}, err
+		}
+		if source.CASet, err = credential(sourceCAPath(source.ID)); err != nil {
+			return Settings{}, err
+		}
 	}
 	ruleBot := config.section("rule_bot", "rule_bot")
 	if ruleBot == nil {
@@ -83,7 +125,10 @@ func LoadSettings(root string) (Settings, error) {
 		settings.RuleBot.SendExisting = boolOption(ruleBot, "send_existing", false)
 		settings.RuleBot.ProxyURL = strings.TrimSpace(ruleBot.Options["proxy_url"])
 	}
-	settings.RuleBot.TokenSet = regularNonempty(rooted(root, ruleBotTokenPath()))
+	if settings.RuleBot.TokenSet, err = credential(ruleBotTokenPath()); err != nil {
+		return Settings{}, err
+	}
+	settings.Revision = hex.EncodeToString(revision.Sum(nil))
 	return settings, nil
 }
 
@@ -93,11 +138,6 @@ func stringOption(section *UCISection, key, fallback string) string {
 		return fallback
 	}
 	return value
-}
-
-func regularNonempty(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
 func settingsUCI(settings Settings) UCIConfig {
@@ -156,6 +196,9 @@ func settingsUCI(settings Settings) UCIConfig {
 }
 
 func ValidateSettings(settings *Settings) error {
+	if settings.SchemaVersion != 0 && settings.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("unsupported schema version %d", settings.SchemaVersion)
+	}
 	if err := validateCredentialEdits(*settings); err != nil {
 		return err
 	}
@@ -181,11 +224,14 @@ func ValidateSettings(settings *Settings) error {
 	case StoragePersistent, StorageTemporary:
 		settings.Storage.ExternalPath = ""
 	case StorageExternal:
-		path := filepath.Clean(settings.Storage.ExternalPath)
-		if !filepath.IsAbs(path) || path == "/mnt" || !strings.HasPrefix(filepath.ToSlash(path), "/mnt/") {
+		if strings.ContainsAny(settings.Storage.ExternalPath, "\r\n\x00") {
+			return errors.New("invalid external storage path")
+		}
+		dir := path.Clean(settings.Storage.ExternalPath)
+		if !strings.HasPrefix(dir, "/mnt/") {
 			return errors.New("external storage path must be an absolute directory below /mnt")
 		}
-		settings.Storage.ExternalPath = filepath.ToSlash(path)
+		settings.Storage.ExternalPath = dir
 	default:
 		return errors.New("storage mode must be persistent, temporary, or external")
 	}
@@ -220,6 +266,9 @@ func ValidateSettings(settings *Settings) error {
 			}
 			source.URL = ""
 		case SourceManual:
+			if !strings.HasPrefix(source.ID, "src_") {
+				return errors.New("manual source cannot reuse a built-in adapter ID")
+			}
 			normalized, err := normalizeControllerURL(source.URL)
 			if err != nil {
 				return fmt.Errorf("source %q: %w", source.ID, err)
@@ -243,7 +292,7 @@ func ValidateSettings(settings *Settings) error {
 			return fmt.Errorf("duplicate source name used by %q and %q", previous, source.ID)
 		}
 		names[nameKey] = source.ID
-		if source.TLSServerName != "" && strings.ContainsAny(source.TLSServerName, "\r\n/\\") {
+		if source.TLSServerName != "" && strings.ContainsAny(source.TLSServerName, "\r\n\x00/\\") {
 			return fmt.Errorf("source %q has invalid TLS server name", source.ID)
 		}
 		if source.InsecureSkipVerify && strings.TrimSpace(source.CAPEM) != "" {
@@ -280,6 +329,9 @@ func validateCredentialEdits(settings Settings) error {
 }
 
 func validateRuleBot(ruleBot *RuleBot) error {
+	if strings.ContainsAny(ruleBot.Endpoint, "\r\n\x00") || strings.ContainsAny(ruleBot.ProxyURL, "\r\n\x00") {
+		return errors.New("invalid control character in Rule-Bot URL")
+	}
 	if !ruleBot.Enabled {
 		return nil
 	}

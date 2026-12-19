@@ -17,7 +17,10 @@ while IFS=$'\t' read -r variant arch arm go386 gomips gomips64; do
     cd "$SOURCE"
     export TARGET_ARCH="$arch" TARGET_ARM="${arm#-}" GO386="$go386" \
       TARGET_MIPS="$gomips" GOMIPS64="$gomips64" GOAMD64=v1
-    OUTPUT="$OUTPUT/$variant/rule-bot-client" sh scripts/build-one.sh
-    OUTPUT="$OUTPUT/$variant/rule-bot-client-openwrt" sh scripts/build-openwrt-helper.sh
+    # Rebuilding an older release still requires both standalone programs.
+    if [ ! -f cmd/rule-bot-client-openwrt/collector.go ]; then
+      OUTPUT="$OUTPUT/$variant/rule-bot-client" sh scripts/build-one.sh
+    fi
+    TARGET_LABEL="openwrt-$variant" OUTPUT="$OUTPUT/$variant/rule-bot-client-openwrt" sh scripts/build-openwrt-helper.sh
   )
 done < "$OUTPUT/variants.tsv"

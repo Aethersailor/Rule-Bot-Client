@@ -49,6 +49,7 @@ func (d *Duration) UnmarshalJSON(data []byte) error {
 
 type Config struct {
 	Version                  int              `json:"version"`
+	Generation               string           `json:"generation,omitempty"`
 	Output                   string           `json:"output"`
 	StatusFile               string           `json:"status_file,omitempty"`
 	RuntimeCacheDir          string           `json:"runtime_cache_dir,omitempty"`

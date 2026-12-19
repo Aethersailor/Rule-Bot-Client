@@ -1,7 +1,7 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: Rule-Bot Client\n"
-"PO-Revision-Date: 2026-12-12 16:48+0800\n"
+"PO-Revision-Date: 2026-12-19 17:22+0800\n"
 "Last-Translator: Rule-Bot Client maintainers\n"
 "Language-Team: Simplified Chinese\n"
 "Language: zh_CN\n"
@@ -16,8 +16,14 @@ msgstr "（未保存）"
 msgid "%d domains"
 msgstr "%d 个域名"
 
+msgid "%d of %d connected"
+msgstr "已连接 %d/%d"
+
 msgid "%d pending retries"
 msgstr "%d 项待重试"
+
+msgid "%d–%d"
+msgstr "第 %d–%d 条"
 
 msgid "%d–%d of %d"
 msgstr "第 %d–%d 条，共 %d 条"
@@ -27,6 +33,9 @@ msgstr "可用 %s"
 
 msgid "%s left to scan"
 msgstr "还有 %s 未扫描"
+
+msgid "1 domain"
+msgstr "1 个域名"
 
 msgid "Action"
 msgstr "操作"
@@ -39,6 +48,9 @@ msgstr "固件升级后，请重新安装对应的软件包，或手动运行 /e
 
 msgid "Also collect names without a dot, such as printer."
 msgstr "同时收集不带点号的主机名，例如 printer。"
+
+msgid "Another operation is in progress. Try again shortly."
+msgstr "另一个操作正在进行，请稍后重试。"
 
 msgid "Apply changes before testing edited targets."
 msgstr "应用更改后才能测试已修改的目标。"
@@ -64,6 +76,9 @@ msgstr "备份文件超过 4 MiB"
 msgid "Backup restored"
 msgstr "已恢复备份"
 
+msgid "Both archives include credentials, certificates and exclusions. Keep them private."
+msgstr "两种备份都包含凭据、证书和排除列表，请妥善保管。"
+
 msgid "CA already configured; leave empty to preserve"
 msgstr "已配置 CA；留空则保留"
 
@@ -78,9 +93,6 @@ msgstr "检查更新"
 
 msgid "Check GitHub Releases daily at 04:17 router time and install the latest stable release. This setting takes effect immediately."
 msgstr "每天按路由器时间 04:17 检查 GitHub Releases，自动安装最新稳定版。开关立即生效。"
-
-msgid "Check the enabled controllers and their addresses."
-msgstr "请检查已启用的控制器及其地址。"
 
 msgid "Checking"
 msgstr "正在检查"
@@ -109,6 +121,9 @@ msgstr "切换到 HTTP 前，请勾选“清除现有 CA”。"
 msgid "Cleared domains and delivery progress in the current storage location."
 msgstr "已清空当前存储位置的域名和发送进度。"
 
+msgid "Clearing removes all domains and delivery progress in the current storage location, even when a filter is active."
+msgstr "清空会删除当前存储位置的所有域名和发送进度，包括搜索结果之外的记录。"
+
 msgid "Close"
 msgstr "关闭"
 
@@ -120,6 +135,9 @@ msgstr "已收集的域名"
 
 msgid "Collection and Rule-Bot"
 msgstr "收集与 Rule-Bot"
+
+msgid "Collection destination"
+msgstr "收集与发送"
 
 msgid "complete"
 msgstr "完整"
@@ -136,6 +154,9 @@ msgstr "已设置"
 msgid "Connected"
 msgstr "已连接"
 
+msgid "Connection filters and flush interval"
+msgstr "连接筛选与写入间隔"
+
 msgid "Controller secret"
 msgstr "控制器密钥"
 
@@ -145,14 +166,17 @@ msgstr "手动指定密钥"
 msgid "Controller URL"
 msgstr "控制器地址"
 
+msgid "Count matches"
+msgstr "统计总数"
+
 msgid "Create backup"
 msgstr "创建备份"
 
-msgid "Current version"
-msgstr "当前版本"
-
 msgid "Custom CA PEM"
 msgstr "自定义 CA PEM"
+
+msgid "Danger zone"
+msgstr "危险操作"
 
 msgid "Delete"
 msgstr "删除"
@@ -178,8 +202,11 @@ msgstr "完成"
 msgid "Download all domains"
 msgstr "下载全部域名"
 
-msgid "Download backup"
-msgstr "下载备份"
+msgid "Download full backup"
+msgstr "下载完整备份"
+
+msgid "Download settings"
+msgstr "下载配置备份"
 
 msgid "Downloading"
 msgstr "正在下载"
@@ -226,6 +253,9 @@ msgstr "写入间隔"
 msgid "For example, save example.co.uk instead of mail.example.co.uk to limit the detail stored locally."
 msgstr "选择可注册域名时，mail.example.co.uk 只会保存为 example.co.uk。"
 
+msgid "Full backup"
+msgstr "完整备份"
+
 msgid "Full hostname"
 msgstr "完整主机名"
 
@@ -238,11 +268,17 @@ msgstr "收集单标签主机名"
 msgid "Include the full path. Domains accepted by the public Rule-Bot service may be published on GitHub."
 msgstr "请填写包含完整路径的提交地址。公共 Rule-Bot 收录的域名可能会在 GitHub 上公开。"
 
+msgid "Includes collected domains and delivery progress. Both the archive and its unpacked files are limited to 4 MiB."
+msgstr "包含已收集的域名和发送进度。压缩包和解包后的文件总大小均不得超过 4 MiB。"
+
 msgid "incomplete"
 msgstr "不完整"
 
 msgid "Install update"
 msgstr "安装更新"
+
+msgid "Installed version"
+msgstr "已安装版本"
 
 msgid "Installing"
 msgstr "正在安装"
@@ -265,6 +301,9 @@ msgstr "监听目标"
 msgid "Listening targets"
 msgstr "监听目标"
 
+msgid "Load diagnostics"
+msgstr "加载诊断信息"
+
 msgid "Local collection"
 msgstr "本地收集"
 
@@ -280,14 +319,17 @@ msgstr "本地结果"
 msgid "Logs and diagnostics"
 msgstr "日志与诊断"
 
-msgid "Manage targets and test connections"
-msgstr "管理监听目标并测试连接"
+msgid "Manage listening targets"
+msgstr "管理监听目标"
 
 msgid "Mihomo controllers"
 msgstr "Mihomo 控制器"
 
 msgid "Mihomo version"
 msgstr "Mihomo 版本"
+
+msgid "Missing from the firmware upgrade list"
+msgstr "固件升级保留清单缺少以下项目"
 
 msgid "Next page"
 msgstr "下一页"
@@ -309,6 +351,9 @@ msgstr "没有匹配的域名"
 
 msgid "No output file yet"
 msgstr "尚未生成域名文件"
+
+msgid "No settings changed."
+msgstr "设置没有变化。"
 
 msgid "Not checked"
 msgstr "尚未检查"
@@ -352,8 +397,8 @@ msgstr "软件包大小"
 msgid "Paste token"
 msgstr "粘贴令牌（Token）"
 
-msgid "Permanently delete all domains and delivery progress in the current storage location? This includes domains outside the search results. Other storage locations are unaffected."
-msgstr "确定永久删除当前存储位置的所有域名和发送进度吗？未出现在搜索结果里的域名也会被删除。其他存储位置的数据不受影响。"
+msgid "Permanently delete all domains and delivery progress at %s? This includes domains outside the search results. Other storage locations are unaffected."
+msgstr "确定永久删除 %s 中的所有域名和发送进度吗？未出现在搜索结果里的域名也会被删除。其他存储位置的数据不受影响。"
 
 msgid "Persistent storage"
 msgstr "持久化存储"
@@ -373,8 +418,14 @@ msgstr "最近的服务日志"
 msgid "Refresh"
 msgstr "刷新"
 
+msgid "Refresh diagnostics"
+msgstr "刷新诊断信息"
+
 msgid "Refresh failed. Showing the last known status."
 msgstr "刷新失败，当前显示上次获取的状态。"
+
+msgid "Refresh logs"
+msgstr "刷新日志"
 
 msgid "Registrable domain"
 msgstr "可注册域名"
@@ -388,11 +439,14 @@ msgstr "重置"
 msgid "Restart"
 msgstr "重启"
 
-msgid "Restore %s? This replaces settings, credentials, collected domains and delivery progress. The service will follow the restored settings."
-msgstr "确定恢复“%s”吗？这会覆盖当前配置、凭据、域名和发送进度。服务将按恢复后的配置启动或停止。"
+msgid "Restore %s? Both types replace settings and credentials. A full restore also replaces domains and delivery progress. The service will follow the restored settings."
+msgstr "确定恢复“%s”吗？两种备份都会覆盖当前配置和凭据，完整备份还会覆盖域名和发送进度。服务将按恢复后的配置启动或停止。"
 
 msgid "Restore backup"
 msgstr "恢复备份"
+
+msgid "Restoring settings alone keeps existing domains and delivery progress. Download large domain lists separately."
+msgstr "仅恢复配置会保留已有域名和发送进度。域名列表较大时，可单独下载。"
 
 msgid "Rolled back"
 msgstr "已回滚"
@@ -442,8 +496,20 @@ msgstr "服务状态"
 msgid "Settings applied"
 msgstr "设置已应用"
 
-msgid "Show error"
-msgstr "查看错误"
+msgid "Settings have changed. Reload this page and review your changes before saving again."
+msgstr "配置已有变动，请刷新页面，核对后再保存。"
+
+msgid "Settings only"
+msgstr "仅备份配置"
+
+msgid "Settings saved. Collection is disabled."
+msgstr "设置已保存。收集已停用。"
+
+msgid "Settings saved. Could not refresh controller details."
+msgstr "设置已保存，未能刷新控制器详情。"
+
+msgid "Settings saved. The service is running."
+msgstr "设置已保存，服务正在运行。"
 
 msgid "Skip certificate verification"
 msgstr "跳过证书验证"
@@ -469,6 +535,9 @@ msgstr "已停止"
 msgid "Storage"
 msgstr "数据存储"
 
+msgid "Storage is unavailable."
+msgstr "存储位置不可用。"
+
 msgid "Storage mode"
 msgstr "存储位置"
 
@@ -487,11 +556,14 @@ msgstr "临时存储"
 msgid "Test connection"
 msgstr "测试连接"
 
+msgid "Test connection to %s"
+msgstr "测试与 %s 的连接"
+
 msgid "Test duration"
 msgstr "测试耗时"
 
-msgid "The archive contains settings, saved credentials, certificates, exclusions, collected domains and delivery progress. Keep it private."
-msgstr "备份包含配置、已保存的凭据、证书、排除列表、域名和发送进度。请妥善保管，避免泄露。"
+msgid "The results file changed. Refresh the list and try again."
+msgstr "结果文件已变化，请刷新列表后重试。"
 
 msgid "The service is enabled but stopped."
 msgstr "服务已启用，但未运行。"
@@ -510,6 +582,9 @@ msgstr "令牌（Token）"
 
 msgid "Token configured; leave empty to preserve"
 msgstr "已配置令牌；留空则保留"
+
+msgid "Unable to detect all controllers. Check the enabled targets and their addresses."
+msgstr "部分控制器未能自动识别，请检查已启用的目标及其地址。"
 
 msgid "Unavailable"
 msgstr "不可用"
@@ -532,11 +607,14 @@ msgstr "更新状态"
 msgid "Upload failed"
 msgstr "上传失败"
 
-msgid "Use a mounted directory under /mnt. There is no fallback to internal storage."
-msgstr "请使用 /mnt 下的已挂载目录。挂载不可用时，服务不会改用路由器内部存储。"
+msgid "Use a dedicated subdirectory on a mounted drive under /mnt. If the drive is unavailable, collection stops."
+msgstr "请在 /mnt 下的挂载点内指定本应用专用的子目录。挂载不可用时，服务将停止收集。"
 
 msgid "Use HTTP or HTTPS without a path. The controller may be offline when you save."
 msgstr "填写 HTTP 或 HTTPS 地址，不带路径。控制器离线时也可以保存。"
+
+msgid "Version at last check"
+msgstr "上次检查时的版本"
 
 msgid "Version information"
 msgstr "版本信息"
@@ -546,6 +624,9 @@ msgstr "查看域名"
 
 msgid "Waiting"
 msgstr "等待中"
+
+msgid "Waiting for a connection to %s."
+msgstr "正在等待连接到 %s。"
 
 msgid "Work mode"
 msgstr "工作模式"

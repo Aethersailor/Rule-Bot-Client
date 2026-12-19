@@ -26,9 +26,14 @@ type backupEntry struct {
 type parsedBackup struct {
 	entries    map[string]backupEntry
 	activeData map[string][]byte
+	configOnly bool
 }
 
 const backupConfigEntry = "etc/config/rule_bot_client"
+
+// Older restore code rejects unknown entries, so it cannot mistake this
+// archive for a full backup with an intentionally empty data directory.
+const configOnlyEntry = "config-only-v1"
 const checkpointName = "rulebot-state.json"
 
 // The collector publishes the checkpoint after flushing the files it indexes.
@@ -36,43 +41,70 @@ const checkpointName = "rulebot-state.json"
 var activeDataNames = []string{checkpointName, "domains.txt", checkpointName + ".sent", checkpointName + ".eligible"}
 
 func (b Backend) backup(legacyRPC bool) (map[string]any, error) {
+	return b.downloadBackup(legacyRPC, false)
+}
+
+func (b Backend) backupConfig() (map[string]any, error) {
+	return b.downloadBackup(false, true)
+}
+
+func (b Backend) downloadBackup(legacyRPC, configOnly bool) (map[string]any, error) {
+	unlock, err := b.lockMutation()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if _, err := os.Stat(rooted(b.Root, "/"+backupConfigEntry)); err != nil {
 		return nil, err
 	}
-	archive, err := b.createBackup()
+	archive, err := b.createBackup(configOnly)
 	if err != nil {
 		return nil, err
 	}
 	if legacyRPC && base64.StdEncoding.EncodedLen(len(archive))+len(`{"archive":""}`) > maxRPCRequestBytes {
 		return nil, errors.New("encoded backup exceeds the 4 MiB restore request limit")
 	}
+	prefix := "rule-bot-client-backup-"
+	if configOnly {
+		prefix = "rule-bot-client-config-"
+	}
 	return map[string]any{
-		"filename": "rule-bot-client-backup-" + time.Now().UTC().Format("20060102T150405Z") + ".tar.gz",
+		"filename": prefix + time.Now().UTC().Format("20060102T150405Z") + ".tar.gz",
 		"sha256":   sha256Hex(archive), "size": len(archive), "archive": base64.StdEncoding.EncodeToString(archive),
 	}, nil
 }
 
-func (b Backend) createBackup() ([]byte, error) {
+func (b Backend) createBackup(configOnly bool) ([]byte, error) {
 	var buffer bytes.Buffer
-	gzipWriter, _ := gzip.NewWriterLevel(&buffer, gzip.BestCompression)
+	gzipWriter := gzip.NewWriter(&buffer)
 	tarWriter := tar.NewWriter(gzipWriter)
 	remaining := int64(maxBackupBytes)
 	paths := []string{
 		"/" + backupConfigEntry, "/etc/rule-bot-client/credentials", "/etc/rule-bot-client/certs",
-		"/etc/rule-bot-client/exclude.list", "/etc/rule-bot-client/data", "/etc/rule-bot-client/recover.sh",
+		"/etc/rule-bot-client/exclude.list", "/etc/rule-bot-client/recover.sh",
+	}
+	if configOnly {
+		if err := tarWriter.WriteHeader(&tar.Header{Name: configOnlyEntry, Typeflag: tar.TypeReg, Mode: 0o600}); err != nil {
+			return nil, err
+		}
+	} else {
+		paths = append(paths, "/etc/rule-bot-client/data")
 	}
 	for _, logical := range paths {
 		if err := addBackupPath(tarWriter, b.Root, logical, strings.TrimPrefix(filepath.ToSlash(logical), "/"), &remaining); err != nil {
 			return nil, err
 		}
 	}
-	settings, err := LoadSettings(b.Root)
-	if err != nil {
-		return nil, err
-	}
-	dataDir, err := resolveDataDir(b.Root, settings.Storage)
-	if err != nil {
-		return nil, err
+	dataDir := "/etc/rule-bot-client/data"
+	if !configOnly {
+		settings, err := LoadSettings(b.Root)
+		if err != nil {
+			return nil, err
+		}
+		dataDir, err = resolveDataDir(b.Root, settings.Storage)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if dataDir != "/etc/rule-bot-client/data" {
 		for _, name := range activeDataNames {
@@ -138,15 +170,11 @@ func addBackupPath(writer *tar.Writer, root, logical, archiveName string, remain
 	if !allowedBackupName(archiveName) {
 		return fmt.Errorf("unsupported backup entry %q", archiveName)
 	}
-	file, err := os.Open(path)
+	file, info, err := openManaged(path, false)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	info, err = file.Stat()
-	if err != nil {
-		return err
-	}
 	if info.Size() > *remaining {
 		return errors.New("unpacked backup exceeds 4 MiB")
 	}
@@ -178,12 +206,17 @@ func (b Backend) restoreArchive(ctx context.Context, archive []byte) (map[string
 	if _, exists := parsed.entries[backupConfigEntry]; !exists {
 		return nil, errors.New("restore archive is missing " + backupConfigEntry)
 	}
+	unlock, err := b.lockMutation()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := b.withStoppedCollector(func(staged *stagedFiles, _ bool) error {
 		return b.installBackup(ctx, parsed, staged)
 	}); err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": true, "sha256": sha256Hex(archive)}, nil
+	return map[string]any{"ok": true, "sha256": sha256Hex(archive), "config_only": parsed.configOnly}, nil
 }
 
 func (b Backend) stopAndWait() error {
@@ -202,17 +235,22 @@ func (b Backend) stopAndWait() error {
 }
 
 func (b Backend) installBackup(ctx context.Context, parsed parsedBackup, staged *stagedFiles) error {
-	if err := b.restoreConfigFiles(parsed.entries, staged); err != nil {
+	if err := b.restoreConfigFiles(parsed, staged); err != nil {
 		return err
 	}
 	settings, err := b.loadValidatedSettings()
 	if err != nil {
 		return err
 	}
-	if err := b.restoreActiveData(settings.Storage, parsed, staged); err != nil {
+	if !parsed.configOnly {
+		if err := b.restoreActiveData(settings.Storage, parsed, staged); err != nil {
+			return err
+		}
+	} else if err := staged.trackFirstDelivery(b.Root, settings); err != nil {
 		return err
 	}
-	if _, err := b.initializeSettings(settings); err != nil || !settings.Enabled {
+	if !settings.Enabled {
+		_, err := b.initializeSettings(settings)
 		return err
 	}
 	for _, name := range []string{"config.json", "openclash.secret", "nikki.secret"} {
@@ -220,22 +258,24 @@ func (b Backend) installBackup(ctx context.Context, parsed parsedBackup, staged 
 			return err
 		}
 	}
-	if _, err := b.generate(ctx); err != nil {
-		return err
-	}
-	startedAfter := time.Now()
-	if err := b.runService("start"); err != nil {
-		return err
-	}
-	return b.confirmHealthy(startedAfter)
+	return b.startAndConfirm(ctx)
 }
 
-func (b Backend) restoreConfigFiles(entries map[string]backupEntry, staged *stagedFiles) error {
+func (b Backend) restoreConfigFiles(parsed parsedBackup, staged *stagedFiles) error {
+	entries := parsed.entries
+	for _, dir := range []string{"/etc/config", "/etc/rule-bot-client"} {
+		if err := checkDirectory(b.Root, dir); err != nil {
+			return err
+		}
+	}
 	for _, logical := range []string{
 		"/etc/rule-bot-client/credentials",
 		"/etc/rule-bot-client/certs",
 		"/etc/rule-bot-client/data",
 	} {
+		if parsed.configOnly && logical == "/etc/rule-bot-client/data" {
+			continue
+		}
 		if err := stageOmittedFiles(b.Root, logical, entries, staged); err != nil {
 			return err
 		}
@@ -250,7 +290,11 @@ func (b Backend) restoreConfigFiles(entries map[string]backupEntry, staged *stag
 		entry := entries[name]
 		logical := "/" + name
 		path := rooted(b.Root, logical)
-		if err := staged.take(path); err != nil {
+		preserve := staged.preserve
+		if strings.HasPrefix(name, "etc/rule-bot-client/data/") {
+			preserve = staged.take
+		}
+		if err := preserve(path); err != nil {
 			return err
 		}
 		if err := atomicWrite(path, entry.data, entry.mode); err != nil {
@@ -274,6 +318,9 @@ func (b Backend) restoreConfigFiles(entries map[string]backupEntry, staged *stag
 func (b Backend) restoreActiveData(storage Storage, parsed parsedBackup, staged *stagedFiles) error {
 	dataDir, err := resolveDataDir(b.Root, storage)
 	if err != nil {
+		return err
+	}
+	if err := prepareDirectories(b.Root, storage); err != nil {
 		return err
 	}
 	// Legacy persistent backups carry active files inside etc/. External and
@@ -328,13 +375,20 @@ func parseBackup(archive []byte) (parsedBackup, error) {
 			return result, err
 		}
 		name := filepath.ToSlash(filepath.Clean(header.Name))
-		if header.Typeflag != tar.TypeReg || strings.HasPrefix(name, "/") || strings.Contains(name, "../") || !allowedBackupName(name) {
+		if header.Typeflag != tar.TypeReg || name != header.Name || strings.HasPrefix(name, "/") || strings.Contains(name, "../") || (name != configOnlyEntry && !allowedBackupName(name)) {
 			return result, fmt.Errorf("unsafe restore entry %q", header.Name)
 		}
 		if _, exists := seen[name]; exists {
 			return result, fmt.Errorf("duplicate restore entry %q", header.Name)
 		}
 		seen[name] = struct{}{}
+		if name == configOnlyEntry {
+			if header.Size != 0 {
+				return result, errors.New("invalid configuration backup marker")
+			}
+			result.configOnly = true
+			continue
+		}
 		if header.Size < 0 || header.Size > int64(maxBackupBytes)-total {
 			return result, errors.New("unpacked restore exceeds 4 MiB")
 		}
@@ -354,6 +408,13 @@ func parseBackup(archive []byte) (parsedBackup, error) {
 			mode = 0o755
 		}
 		result.entries[name] = backupEntry{data: data, mode: mode}
+	}
+	if result.configOnly {
+		for name := range seen {
+			if strings.HasPrefix(name, "active-data/") || strings.HasPrefix(name, "etc/rule-bot-client/data/") {
+				return result, errors.New("configuration backup contains data files")
+			}
+		}
 	}
 	trailing, err := io.ReadAll(io.LimitReader(gzipReader, maxBackupBytes+1))
 	if err != nil {
@@ -397,6 +458,9 @@ func stageOmittedFiles(root, logical string, entries map[string]backupEntry, sta
 		return err
 	}
 	for _, entry := range current {
+		if isRollbackDir(entry) {
+			continue
+		}
 		if _, keep := entries[prefix+entry.Name()]; keep {
 			continue
 		}

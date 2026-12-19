@@ -4,90 +4,138 @@
 'require rule_bot_client.widgets as w';
 
 const pageSize = 200;
+const first = { offset: 0, cursor: 'start' };
 
 return view.extend({
-	load: function() { return api.domains('', 0, pageSize).catch(err => ({ error: err })); },
+	load: function() { return api.domains('', 0, pageSize, first.cursor).catch(error => ({ error })); },
 
 	render: function(result) {
-		if (result.error)
-			return E('div', { class: 'cbi-map' }, [
-				E('h2', {}, [ _('Local results') ]),
-				E('div', { class: 'alert-message error' }, api.errorNodes(result.error)),
-				w.button(_('Refresh'), 'cbi-button-action', () => location.reload())
-			]);
-
 		const query = E('input', {
 			type: 'search', class: 'cbi-input-text', maxlength: 128,
-			placeholder: 'example.org', 'aria-label': _('Search domains')
+			placeholder: _('Search domains'), 'aria-label': _('Search domains')
 		});
+		const path = E('span', { class: 'rbc-path' });
 		const count = E('span', { role: 'status' });
-		const output = E('pre', { tabindex: 0, style: 'max-height: 50vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere' });
+		const output = E('pre', { class: 'rbc-output', tabindex: 0, 'aria-label': _('Collected domains') });
+		const error = E('div', { role: 'alert' });
 		let term = '';
 		let requestID = 0;
-		const previous = E('button', { class: 'btn', click: () => search(term, Math.max(0, result.offset - pageSize)) }, [ _('Previous page') ]);
-		const next = E('button', { class: 'btn', click: () => search(term, result.next_offset) }, [ _('Next page') ]);
+		const pages = [ first ];
+		const previous = w.button(_('Previous page'), 'cbi-button-neutral', () => search(term, pages[pages.length - 2], -1));
+		const next = w.button(_('Next page'), 'cbi-button-neutral', () =>
+			search(term, { offset: result.next_offset, cursor: result.next_cursor }, 1));
+		const total = w.button(_('Count matches'), 'cbi-button-neutral', async () => {
+			const id = requestID;
+			const data = await api.domains(term, 0, 1, 'total');
+			if (id !== requestID)
+				return;
+			if (data.storage_id !== result.storage_id) {
+				showError({ code: 'storage_changed', message: _('The results file changed. Refresh the list and try again.') });
+				return;
+			}
+			result.matches = data.matches;
+			showCount();
+		});
+		const download = w.button(_('Download all domains'), 'cbi-button-action', () => api.exportDomains());
+		const clear = w.button(_('Clear collected data'), 'cbi-button-negative', () => {
+			const { storage_id, path } = result;
+			w.confirmAction(_('Clear collected data'),
+				_('Permanently delete all domains and delivery progress at %s? This includes domains outside the search results. Other storage locations are unaffected.').format(path),
+				async () => {
+					await api.clear(storage_id);
+					w.notice(_('Cleared domains and delivery progress in the current storage location.'));
+					query.value = '';
+					result = {};
+					showPage();
+					await search('');
+				});
+		});
+
+		function showCount() {
+			const length = result.items?.length || 0;
+			total.hidden = !length || result.matches != null;
+			if (length)
+				count.textContent = result.matches != null
+					? _('%d–%d of %d').format(result.offset + 1, result.offset + length, result.matches)
+					: _('%d–%d').format(result.offset + 1, result.offset + length);
+			else
+				count.textContent = !result.items ? '' : term ? _('No matching domains') : _('No collected domains');
+		}
 
 		function showPage() {
-			const items = result.items;
-			previous.disabled = result.offset === 0;
+			path.textContent = result.path || '';
+			total.disabled = false;
+			previous.disabled = !result.items || pages.length < 2;
 			next.disabled = !result.more;
-			count.textContent = items.length
-				? _('%d–%d of %d').format(result.offset + 1, result.offset + items.length, result.matches)
-				: term ? _('No matching domains') : _('No collected domains');
-			output.hidden = !items.length;
-			output.textContent = items.join('\n');
+			download.disabled = !result.items;
+			clear.disabled = !result.storage_id;
+			output.hidden = !result.items?.length;
+			output.textContent = result.items?.join('\n') || '';
 			output.scrollTop = 0;
+			showCount();
 		}
 
-		async function search(value, offset) {
+		function showError(err) {
+			error.replaceChildren(E('div', { class: 'alert-message error' }, api.errorNodes(err)));
+			if (err.code === 'storage_changed')
+				clear.disabled = total.disabled = previous.disabled = next.disabled = true;
+		}
+
+		async function search(value, page = first, direction = 0) {
 			const id = ++requestID;
+			previous.disabled = next.disabled = total.disabled = clear.disabled = true;
 			try {
-				const fresh = await api.domains(value, offset, pageSize);
-				if (id === requestID) {
-					term = value;
-					result = fresh;
-					showPage();
-				}
+				const fresh = await api.domains(value, page.offset, pageSize, page.cursor);
+				if (id !== requestID)
+					return;
+				if (direction > 0)
+					pages.push(page);
+				else if (direction < 0)
+					pages.pop();
+				else
+					pages.length = 1;
+				result = fresh;
+				term = value;
+				error.replaceChildren();
+				showPage();
 			}
 			catch (err) {
-				api.notifyError(err);
+				if (id === requestID) {
+					showPage();
+					showError(err);
+				}
 			}
 		}
 
-		const searchBar = E('form', { role: 'search', submit: ev => {
+		const searchBar = E('form', { class: 'rbc-actions rbc-search', role: 'search', submit: ev => {
 			ev.preventDefault();
-			search(query.value.trim(), 0);
+			search(query.value.trim());
 		} }, [
-			query, ' ', E('button', { type: 'submit', class: 'btn cbi-button cbi-button-action' }, [ _('Search') ]), ' ',
+			query, E('button', { type: 'submit', class: 'btn cbi-button cbi-button-action' }, [ _('Search') ]),
 			w.button(_('Reset'), 'cbi-button-reset', () => {
 				query.value = '';
-				return search('', 0);
+				return search('');
 			})
 		]);
-		const actions = [
-			w.button(_('Download all domains'), 'cbi-button-action', () => api.exportDomains()
-				.then(data => api.download(data.filename, data.content, 'text/plain;charset=utf-8')).catch(api.notifyError))
-		];
-		if (L.hasViewPermission())
-			actions.push(' ', w.button(_('Clear collected data'), 'cbi-button-negative', () => {
-				w.confirmAction(_('Clear collected data'),
-					_('Permanently delete all domains and delivery progress in the current storage location? This includes domains outside the search results. Other storage locations are unaffected.'),
-					async () => {
-						await api.clear();
-						query.value = '';
-						await search('', 0);
-						w.notice(_('Cleared domains and delivery progress in the current storage location.'));
-					});
-			}));
 
 		showPage();
-		return E('div', { class: 'cbi-map' }, [
-			E('h2', {}, [ _('Local results') ]),
+		if (result.error)
+			showError(result.error);
+		return w.page(_('Local results'), [
 			w.section(_('Collected domains'), [
-				searchBar, E('p', {}, [ count ]), output,
-				E('div', {}, [ previous, ' ', next ])
+				E('div', { class: 'rbc-toolbar' }, [
+					path, w.actions([ w.button(_('Refresh'), 'cbi-button-neutral', () => search(query.value.trim())), download ])
+				]),
+				searchBar, error,
+				E('div', { class: 'rbc-toolbar' }, [ w.actions([ count, total ]), w.actions([ previous, next ]) ]),
+				output
 			]),
-			E('div', { class: 'cbi-page-actions' }, actions)
+			L.hasViewPermission() ? w.section(_('Danger zone'), [
+				E('div', { class: 'rbc-toolbar' }, [
+					E('span', {}, [ _('Clearing removes all domains and delivery progress in the current storage location, even when a filter is active.') ]),
+					clear
+				])
+			]) : null
 		]);
 	},
 

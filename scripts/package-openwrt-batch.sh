@@ -37,7 +37,6 @@ test -n "$SDK_DIR"
   install -D -m 0755 feeds/luci/modules/luci-base/src/po2lmo staging_dir/hostpkg/bin/po2lmo
 )
 cp -a "$SOURCE/openwrt/package/luci-app-rule-bot-client" "$SDK_DIR/package/luci-app-rule-bot-client"
-cp "$SCRIPT_DIR/../openwrt/package/luci-app-rule-bot-client/Makefile" "$SDK_DIR/package/luci-app-rule-bot-client/Makefile"
 mkdir -p "$SDK_DIR/package/luci-app-rule-bot-client/src"
 printf '%s\n' 'CONFIG_PACKAGE_luci-app-rule-bot-client=y' >> "$SDK_DIR/.config"
 make -C "$SDK_DIR" defconfig RULE_BOT_CLIENT_VERSION="$VERSION"
@@ -46,7 +45,11 @@ python3 "$SCRIPT_DIR/openwrt-targets.py" packages "$MANAGER" > "$WORK/packages.t
 while IFS=$'\t' read -r architecture variant; do
   directory="$OUTPUT/$MANAGER-$architecture"
   mkdir -p "$directory"
-  for binary in rule-bot-client rule-bot-client-openwrt; do
+  binaries=(rule-bot-client-openwrt)
+  if [ ! -f "$SOURCE/cmd/rule-bot-client-openwrt/collector.go" ]; then
+    binaries+=(rule-bot-client)
+  fi
+  for binary in "${binaries[@]}"; do
     install -m 0755 "$BINARIES/$variant/$binary" "$SDK_DIR/package/luci-app-rule-bot-client/src/$binary"
   done
   # Go already strips these static binaries. Preserve their ABI and

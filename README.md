@@ -152,6 +152,10 @@ The script detects OpenWrt or ImmortalWrt, the package format, and the device ar
 
 After installation, open **Services → Rule-Bot Client**. See the [OpenWrt User Guide](https://github.com/Aethersailor/Rule-Bot-Client/wiki/OpenWrt-%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97) for the initial connection and verification steps.
 
+Upgrade in place to keep the existing configuration and data directories. If an older updater reports `unrecognized option 'force-reinstall'`, use the installation script above without uninstalling first. Refresh any open editor that reports a configuration conflict and review the changes before saving.
+
+**Backup and restore** offers full and configuration-only backups. Both contain credentials. Restoring configuration alone preserves the domains and delivery progress at each storage location. Both the compressed archive and its unpacked file contents must fit within 4 MiB. Use **Local results** to download a larger domain list directly. A list alone cannot restore delivery progress.
+
 <a id="verify-operation"></a>
 ## 🔎 Verify Operation
 

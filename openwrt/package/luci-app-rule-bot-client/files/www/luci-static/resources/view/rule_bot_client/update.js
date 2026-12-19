@@ -12,105 +12,135 @@ const labels = {
 	failed: _('Failed')
 };
 
-return view.extend({
-	load: function() { return Promise.all([ api.config(), api.updateStatus() ]); },
+function active(state) {
+	return [ 'checking', 'downloading', 'installing', 'rolling_back' ].includes(state);
+}
 
-	render: function([ settings, status ]) {
+return view.extend({
+	load: function() { return Promise.all([ api.status(), api.updateStatus() ]); },
+
+	render: function([ device, status ]) {
 		const writable = L.hasViewPermission();
-		const toggle = new ui.Checkbox(settings.auto_update ? '1' : '0', { disabled: !writable }).render();
+		const toggle = new ui.Checkbox(device.config.auto_update ? '1' : '0', { disabled: !writable }).render();
 		const input = toggle.querySelector('input');
+		const installed = E('strong');
+		const state = E('strong', { role: 'status' });
 		const info = E('div');
-		const error = E('div', { role: 'alert' });
-		const check = E('button', { class: 'btn cbi-button cbi-button-action', click: checkUpdate }, [ _('Check for updates') ]);
-		const install = E('button', { class: 'btn cbi-button cbi-button-positive', click: () => {
+		const error = E('div', { class: 'alert-message warning', role: 'status' }, [
+			_('Refresh failed. Showing the last known status.')
+		]);
+		let loading = false;
+		const check = w.button(_('Check for updates'), 'cbi-button-action', async () => {
+			setLoading(true);
+			try {
+				await api.updateCheck();
+			}
+			finally {
+				await readStatus();
+			}
+		});
+		const install = w.button(_('Install update'), 'cbi-button-positive', () => {
 			w.confirmAction(_('Install update'), _('The service may restart during installation. Configuration and collected data are preserved.'),
 				async () => {
 					await api.updateStart();
 					showStatus({ state: 'checking' });
 				}, 'cbi-button-positive');
-		} }, [ _('Install update') ]);
+		});
+		const reload = w.button(_('Refresh'), 'cbi-button-neutral', readStatus);
 
 		input.addEventListener('change', async () => {
-			input.disabled = true;
+			setLoading(true);
 			try {
 				const saved = await api.updateConfig(input.checked);
-				settings.auto_update = saved.enabled;
+				device.config.auto_update = saved.enabled;
 				w.notice(_('Settings applied'));
 			}
 			catch (err) {
-				input.checked = settings.auto_update;
+				input.checked = device.config.auto_update;
 				api.notifyError(err);
 			}
 			finally {
-				input.disabled = false;
+				setLoading(false);
 			}
 		});
 
-		async function checkUpdate() {
-			check.disabled = install.disabled = true;
-			check.classList.add('spinning');
-			try {
-				await api.updateCheck();
-			}
-			catch (err) {
-				api.notifyError(err);
-			}
-			check.classList.remove('spinning');
-			await refresh();
+		function setLoading(value) {
+			loading = value;
+			reload.disabled = loading;
+			check.disabled = loading || active(status.state);
+			input.disabled = check.disabled || !writable;
+			install.disabled = loading || !error.hidden || status.state !== 'available'
+				|| !status.info?.available || status.info.current_version !== device.installed_version;
 		}
 
-		async function refresh() {
+		async function readStatus() {
+			setLoading(true);
 			try {
-				showStatus(await api.updateStatus());
+				const current = await api.updateStatus();
+				if (!active(current.state))
+					device = await api.status();
+				showStatus(current);
 			}
 			catch (err) {
-				error.replaceChildren(E('p', { class: 'alert-message warning' }, [ _('Refresh failed. Showing the last known status.') ]));
+				error.hidden = false;
 			}
+			finally {
+				setLoading(false);
+			}
+		}
+
+		function refresh() {
+			if (!loading && !document.hidden)
+				return readStatus();
 		}
 
 		function showStatus(current) {
-			const state = current.state;
-			const pkg = current.info;
-			const busy = [ 'checking', 'downloading', 'installing', 'rolling_back' ].includes(state);
+			error.hidden = true;
+			const busy = active(current.state);
 			if (busy)
 				poll.add(refresh, 3);
 			else
 				poll.remove(refresh);
+			if (busy && current.state === status.state && current.updated_at === status.updated_at && state.textContent)
+				return;
 
-			check.disabled = busy;
-			install.disabled = state !== 'available' || !pkg?.available;
-			const rows = [ w.row(_('Update status'), E('strong', { class: busy ? 'spinning' : '', role: 'status' }, [ labels[state] || _('Unknown') ])) ];
+			status = current;
+			const pkg = current.info;
+			installed.textContent = device.installed_version || _('Unknown');
+			input.checked = device.config.auto_update;
+			state.textContent = labels[current.state] || _('Unknown');
+			state.classList.toggle('spinning', busy);
+			const rows = [];
 			if (pkg) {
-				const version = state === 'completed' ? pkg.latest_version : pkg.current_version;
 				rows.push(
-					w.row(_('Current version'), version),
 					w.row(_('Latest version'), pkg.latest_version),
 					w.row(_('Package manager'), pkg.package_manager),
 					w.row(_('Architecture'), pkg.architecture),
 					w.row(_('Package size'), '%1024.2mB'.format(pkg.size))
 				);
+				if (pkg.current_version !== device.installed_version)
+					rows.push(w.row(_('Version at last check'), pkg.current_version));
 				if (pkg.compatibility_warning)
 					rows.push(E('div', { class: 'alert-message warning' }, [ pkg.compatibility_warning ]));
 			}
-			if (state !== 'idle' && current.updated_at)
+			if (current.state !== 'idle' && current.updated_at)
 				rows.push(w.row(_('Status updated'), w.date(current.updated_at)));
 			if (current.error)
 				rows.push(api.detailNode(_('Technical details'), current.error));
 			info.replaceChildren(...rows);
-			error.replaceChildren();
+			setLoading(false);
 		}
 
 		showStatus(status);
-		const actions = writable ? [ check, ' ', install, ' ' ] : [];
-		actions.push(w.button(_('Refresh'), 'cbi-button-neutral', refresh));
-		return E('div', { class: 'cbi-map' }, [
-			E('h2', {}, [ _('Software update') ]),
+		return w.page(_('Software update'), [
+			w.section(_('Version information'), [
+				w.row(_('Installed version'), installed), w.row(_('Update status'), state), info, error,
+				w.actions(writable ? [ check, install, reload ] : [ reload ])
+			]),
 			w.section(_('Update settings'), [
 				w.row(_('Automatic updates'), toggle,
 					_('Check GitHub Releases daily at 04:17 router time and install the latest stable release. This setting takes effect immediately.'))
-			]),
-			w.section(_('Version information'), [ info, error ]),
-			E('div', { class: 'cbi-page-actions' }, actions)
+			])
 		]);
 	},
 

@@ -13,20 +13,29 @@ import (
 )
 
 type deliveryHistory struct {
-	mu    sync.Mutex
-	file  *os.File
-	set   *fingerprintSet
-	bytes int64
+	mu      sync.Mutex
+	file    *os.File
+	writer  *bufio.Writer
+	reserve int64
+	set     *fingerprintSet
+	bytes   int64
 }
 
 // The checkpoint commits the receipt length together with the two input cursors.
 // A tail beyond that boundary was written before an interrupted checkpoint.
 func openDeliveryHistory(path, cachePath string, committed int64) (*deliveryHistory, error) {
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	flags := os.O_RDWR
+	if committed == 0 {
+		flags |= os.O_CREATE
+	}
+	file, err := os.OpenFile(path, flags, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	h := &deliveryHistory{file: file, set: newFingerprintSet(cachePath), bytes: committed}
+	h := &deliveryHistory{
+		file: file, writer: bufio.NewWriterSize(file, outputBufferSize),
+		set: newFingerprintSet(cachePath), bytes: committed,
+	}
 	fail := func(err error) (*deliveryHistory, error) {
 		_ = h.close()
 		return nil, err
@@ -43,9 +52,9 @@ func openDeliveryHistory(path, cachePath string, committed int64) (*deliveryHist
 			return fail(err)
 		}
 	}
-	reader := bufio.NewReader(file)
+	reader := bufio.NewReaderSize(file, outputBufferSize)
+	var key fingerprint
 	for i := int64(0); i < committed; i += 16 {
-		var key fingerprint
 		if _, err := io.ReadFull(reader, key[:]); err != nil {
 			return fail(err)
 		}
@@ -72,14 +81,28 @@ func (h *deliveryHistory) record(domain string, syncNow bool) error {
 	if err != nil || !added {
 		return err
 	}
-	if _, err := h.file.Write(key[:]); err != nil {
+	if h.reserve < int64(len(key)) {
+		if err := ensureStorageReserve(h.file.Name(), outputBufferSize); err != nil {
+			return fmt.Errorf("preserve Rule-Bot receipt storage reserve: %w", err)
+		}
+		h.reserve = outputBufferSize
+	}
+	h.reserve -= int64(len(key))
+	if _, err := h.writer.Write(key[:]); err != nil {
 		return fmt.Errorf("write Rule-Bot receipt: %w", err)
 	}
 	h.bytes += int64(len(key))
 	if syncNow {
-		return h.file.Sync()
+		return h.sync()
 	}
 	return nil
+}
+
+func (h *deliveryHistory) sync() error {
+	if err := h.writer.Flush(); err != nil {
+		return fmt.Errorf("flush Rule-Bot receipts: %w", err)
+	}
+	return h.file.Sync()
 }
 
 func migrateRuleBotState(output *os.File, end int64, state *ruleBotState, queue *eligibleLog, history *deliveryHistory, rules *deliveryExclusions, cfg RuleBotPrivacyConfig, index *fingerprintSet) error {
@@ -104,6 +127,7 @@ func migrateRuleBotState(output *os.File, end int64, state *ruleBotState, queue 
 		}
 		pendingTargets[domain] = true
 		item.Offset = queue.next
+		item.domain, item.proof = domain, proof
 		if err := queue.append(domain, proof); err != nil {
 			return err
 		}
@@ -113,23 +137,20 @@ func migrateRuleBotState(output *os.File, end int64, state *ruleBotState, queue 
 		}
 	}
 	state.EligibleOffset = queue.next
-	for offset := int64(0); offset < state.Offset; {
-		raw, _, next, err := readDeliveryRecord(output, offset, state.Offset, false)
-		if err != nil {
-			return err
-		}
+	err := scanDeliveryRecords(output, 0, state.Offset, false, func(raw, _ string) error {
 		domain, _ := rules.candidate(raw, raw, cfg, true)
 		if domain != "" && !pendingTargets[domain] {
-			if err := history.record(domain, false); err != nil {
-				return err
-			}
+			return history.record(domain, false)
 		}
-		offset = next
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if err := enqueueHistoricalOutput(output, state.Offset, end, queue, history, rules, cfg, index); err != nil {
 		return err
 	}
-	if err := history.file.Sync(); err != nil {
+	if err := history.sync(); err != nil {
 		return err
 	}
 	if err := queue.sync(); err != nil {
@@ -147,34 +168,21 @@ func enqueueHistoricalOutput(output *os.File, start, end int64, queue *eligibleL
 	if err := checkLineBoundary(output, start, end); err != nil {
 		return err
 	}
-	for offset := start; offset < end; {
-		raw, _, next, err := readDeliveryRecord(output, offset, end, false)
-		if err != nil {
-			return err
-		}
-		offset = next
+	return scanDeliveryRecords(output, start, end, false, func(raw, _ string) error {
 		domain, proof := rules.candidate(raw, raw, cfg, true)
 		if domain == "" {
-			continue
+			return nil
 		}
 		sent, err := history.contains(domain)
-		if err != nil {
+		if err != nil || sent {
 			return err
-		}
-		if sent {
-			continue
 		}
 		add, err := index.Add(domain)
-		if err != nil {
+		if err != nil || !add {
 			return err
 		}
-		if add {
-			if err := queue.append(domain, proof); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+		return queue.append(domain, proof)
+	})
 }
 
 type eligibleLog struct {
@@ -183,29 +191,36 @@ type eligibleLog struct {
 	next    int64
 	reserve int64
 	size    atomic.Int64
+	ready   chan struct{}
 }
 
-func openEligibleLog(path string, reset bool) (*eligibleLog, error) {
-	flags := os.O_RDWR | os.O_CREATE | os.O_APPEND
-	if reset {
+func openEligibleLog(path string, state ruleBotState) (*eligibleLog, error) {
+	// O_APPEND denies truncation on Windows. The sole writer starts at
+	// the repaired end; all sender reads use independent offsets.
+	flags := os.O_RDWR | os.O_CREATE
+	if state.Version < ruleBotStateVersion {
 		flags |= os.O_TRUNC
+	} else if state.EligibleOffset != 0 {
+		flags = os.O_RDWR
 	}
 	file, err := os.OpenFile(path, flags, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	end, err := file.Seek(0, io.SeekEnd)
+	if err == nil {
+		err = checkLineBoundary(file, state.EligibleOffset, end)
+	}
 	if err == nil && end > 0 {
-		// Only a final, incomplete append can be discarded. Committed offsets
-		// are checked against the repaired size before the sender starts.
+		// Only discard an incomplete append beyond the committed boundary.
 		start := max(int64(0), end-512)
 		tail := make([]byte, end-start)
 		if _, err = file.ReadAt(tail, start); err == nil && tail[len(tail)-1] != '\n' {
 			end = start + int64(strings.LastIndexByte(string(tail), '\n')+1)
-			if start > 0 && end == start {
+			if (start > 0 && end == start) || end < state.EligibleOffset {
 				err = errors.New("invalid Rule-Bot eligible journal tail")
-			} else {
-				err = file.Truncate(end)
+			} else if err = file.Truncate(end); err == nil {
+				_, err = file.Seek(end, io.SeekStart)
 			}
 		}
 	}
@@ -213,7 +228,7 @@ func openEligibleLog(path string, reset bool) (*eligibleLog, error) {
 		_ = file.Close()
 		return nil, err
 	}
-	log := &eligibleLog{file: file, next: end, buffer: bufio.NewWriterSize(file, outputBufferSize)}
+	log := &eligibleLog{file: file, next: end, buffer: bufio.NewWriterSize(file, outputBufferSize), ready: make(chan struct{}, 1)}
 	log.size.Store(end)
 	return log, nil
 }
@@ -245,6 +260,19 @@ func (l *eligibleLog) sync() error {
 	return l.file.Sync()
 }
 
+// Publish only after both journals are durable. A buffered wakeup covers
+// appends between the sender's last size check and its wait.
+func (l *eligibleLog) publish() {
+	if l.size.Load() == l.next {
+		return
+	}
+	l.size.Store(l.next)
+	select {
+	case l.ready <- struct{}{}:
+	default:
+	}
+}
+
 func checkLineBoundary(input *os.File, offset, end int64) error {
 	if offset == 0 {
 		return nil
@@ -264,9 +292,6 @@ func checkLineBoundary(input *os.File, offset, end int64) error {
 
 func (l *eligibleLog) resume(state *ruleBotState, index *fingerprintSet, rules *deliveryExclusions, cfg RuleBotPrivacyConfig) error {
 	end := l.size.Load()
-	if err := checkLineBoundary(l.file, state.EligibleOffset, end); err != nil {
-		return err
-	}
 	for i := range state.Pending {
 		item := &state.Pending[i]
 		if err := checkLineBoundary(l.file, item.Offset, state.EligibleOffset); err != nil {
@@ -283,28 +308,48 @@ func (l *eligibleLog) resume(state *ruleBotState, index *fingerprintSet, rules *
 			}
 		}
 	}
-	for offset := state.EligibleOffset; offset < end; {
-		domain, proof, next, err := readDeliveryRecord(l.file, offset, end, true)
+	return scanDeliveryRecords(l.file, state.EligibleOffset, end, true, func(domain, proof string) error {
+		if target := rules.queuedTarget(domain, proof, cfg); target != "" {
+			_, err := index.Add(target)
+			return err
+		}
+		return nil
+	})
+}
+
+func scanDeliveryRecords(file *os.File, start, end int64, eligible bool, visit func(string, string) error) error {
+	if start == end {
+		return nil
+	}
+	reader := bufio.NewReaderSize(io.NewSectionReader(file, start, end-start), outputBufferSize)
+	for start < end {
+		domain, proof, next, err := readDeliveryLine(reader, start, eligible)
 		if err != nil {
 			return err
 		}
-		if target := rules.queuedTarget(domain, proof, cfg); target != "" {
-			if _, err := index.Add(target); err != nil {
-				return err
-			}
+		if err := visit(domain, proof); err != nil {
+			return err
 		}
-		offset = next
+		start = next
 	}
 	return nil
 }
 
 func readDeliveryRecord(file *os.File, offset, end int64, eligible bool) (string, string, int64, error) {
-	reader := bufio.NewReaderSize(io.NewSectionReader(file, offset, end-offset), 512)
-	line, err := reader.ReadString('\n')
+	bufferSize := 4096
+	if eligible {
+		bufferSize = 512
+	}
+	reader := bufio.NewReaderSize(io.NewSectionReader(file, offset, end-offset), bufferSize)
+	return readDeliveryLine(reader, offset, eligible)
+}
+
+func readDeliveryLine(reader *bufio.Reader, offset int64, eligible bool) (string, string, int64, error) {
+	line, err := reader.ReadSlice('\n')
 	if err != nil {
 		return "", "", offset, fmt.Errorf("read durable Rule-Bot input: %w", err)
 	}
-	raw := strings.TrimSuffix(line, "\n")
+	raw := string(line[:len(line)-1])
 	var proof string
 	if eligible {
 		var found bool

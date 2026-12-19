@@ -27,7 +27,6 @@ const (
 	maxUpdateManifestBytes   = 128 * 1024
 	maxUpdatePackageBytes    = 32 * 1024 * 1024
 	updateSpaceMargin        = 4 * 1024 * 1024
-	updateLockMaxAge         = 30 * time.Minute
 )
 
 var (
@@ -460,6 +459,11 @@ func (b Backend) updateStatus() (UpdateState, error) {
 }
 
 func (b Backend) checkUpdate(ctx context.Context) (UpdateInfo, error) {
+	release, err := b.lockMutation()
+	if err != nil {
+		return UpdateInfo{}, err
+	}
+	defer release()
 	started := time.Now().UTC()
 	_ = b.writeUpdateState(UpdateState{State: "checking", StartedAt: started})
 	info, _, _, err := b.resolveUpdate(ctx)
@@ -476,44 +480,28 @@ func (b Backend) checkUpdate(ctx context.Context) (UpdateInfo, error) {
 }
 
 func (b Backend) setAutomaticUpdates(enabled bool) (map[string]any, error) {
+	release, err := b.lockMutation()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	settings, err := LoadSettings(b.Root)
 	if err != nil {
 		return nil, err
 	}
+	if settings.AutoUpdate == enabled {
+		return map[string]any{"ok": true, "enabled": enabled}, nil
+	}
 	settings.AutoUpdate = enabled
 	path := rooted(b.Root, "/etc/config/rule_bot_client")
-	if err := atomicWrite(path, RenderUCI(settingsUCI(settings)), 0o600); err != nil {
+	data, err := renderSettings(b.Root, settings)
+	if err != nil {
+		return nil, err
+	}
+	if err := atomicWrite(path, data, 0o600); err != nil {
 		return nil, fmt.Errorf("save automatic update setting: %w", err)
 	}
 	return map[string]any{"ok": true, "enabled": enabled}, nil
-}
-
-func (b Backend) acquireUpdateLock() (func(), error) {
-	lockPath := rooted(b.Root, "/var/run/rule-bot-client/update.lock")
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o750); err != nil {
-		return nil, err
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, writeErr := fmt.Fprintf(file, "%d\n", os.Getpid())
-			closeErr := file.Close()
-			if joined := errors.Join(writeErr, closeErr); joined != nil {
-				_ = os.Remove(lockPath)
-				return nil, joined
-			}
-			return func() { _ = os.Remove(lockPath) }, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-		info, statErr := os.Stat(lockPath)
-		if statErr != nil || time.Since(info.ModTime()) <= updateLockMaxAge {
-			return nil, errors.New("an update is already in progress")
-		}
-		_ = os.Remove(lockPath)
-	}
-	return nil, errors.New("an update is already in progress")
 }
 
 func (b Backend) exactManifestURL(tag string) string {
@@ -578,7 +566,14 @@ func (b Backend) ensureUpdateSpace(newSize, oldSize int64) error {
 	if available := availableBytes("/tmp"); available < temporaryRequired {
 		return fmt.Errorf("insufficient /tmp space: need %d bytes, have %d", temporaryRequired, available)
 	}
-	rootRequired := uint64(newSize*4 + updateSpaceMargin)
+	return b.ensureInstallSpace(max(newSize, oldSize))
+}
+
+func (b Backend) ensureInstallSpace(size int64) error {
+	if b.Testing {
+		return nil
+	}
+	rootRequired := uint64(size*4 + updateSpaceMargin)
 	if available := availableBytes("/"); available < rootRequired {
 		return fmt.Errorf("insufficient writable filesystem space: need %d bytes, have %d", rootRequired, available)
 	}
@@ -588,7 +583,7 @@ func (b Backend) ensureUpdateSpace(newSize, oldSize int64) error {
 func (b Backend) installLocalPackage(ctx context.Context, environment updateEnvironment, filename string, rollback bool) error {
 	switch environment.Manager {
 	case "apk":
-		_, err := b.runUpdateCommand(ctx, "/usr/bin/apk", "add", "--allow-untrusted", "--no-network", "--force-reinstall", filename)
+		_, err := b.runUpdateCommand(ctx, "/usr/bin/apk", "add", "--allow-untrusted", "--no-network", filename)
 		return err
 	case "opkg":
 		args := []string{"install"}
@@ -617,13 +612,33 @@ func (b Backend) verifyInstalledVersion(ctx context.Context, version string) err
 }
 
 func (b Backend) runUpdate(ctx context.Context) error {
-	release, err := b.acquireUpdateLock()
+	// Only the explicitly spawned worker receives the acknowledgement pipe.
+	// Never return "accepted" while another process owns the management lock.
+	var notify *os.File
+	if os.Getenv("RULE_BOT_CLIENT_UPDATE_NOTIFY") == "1" {
+		_ = os.Unsetenv("RULE_BOT_CLIENT_UPDATE_NOTIFY")
+		notify = os.NewFile(3, "update handoff")
+	}
+	release, err := b.lockMutation()
 	if err != nil {
+		if notify != nil {
+			_, _ = notify.WriteString(ErrorCode(err))
+			notify.Close()
+		}
 		return err
 	}
 	defer release()
 	started := time.Now().UTC()
-	_ = b.writeUpdateState(UpdateState{State: "checking", StartedAt: started})
+	if err := b.writeUpdateState(UpdateState{State: "checking", StartedAt: started}); err != nil {
+		if notify != nil {
+			notify.Close()
+		}
+		return err
+	}
+	if notify != nil {
+		_, _ = notify.WriteString("ready")
+		notify.Close()
+	}
 	info, environment, target, err := b.resolveUpdate(ctx)
 	if err != nil {
 		_ = b.writeUpdateState(UpdateState{State: "failed", StartedAt: started, ErrorCode: "update_check_failed", Error: err.Error()})
@@ -671,6 +686,14 @@ func (b Backend) runUpdate(ctx context.Context) error {
 			return err
 		}
 	}
+	var saved *stagedFiles
+	if hasRollback {
+		saved, err = b.prepareUpdateRollback(settings, max(target.Size, rollback.Size))
+		if err != nil {
+			_ = b.writeUpdateState(UpdateState{State: "failed", StartedAt: started, Info: &info, ErrorCode: "rollback_unavailable", Error: err.Error()})
+			return err
+		}
+	}
 	_ = b.writeUpdateState(UpdateState{State: "installing", StartedAt: started, Info: &info})
 	startedAfter := time.Now().UTC().Add(-time.Second)
 	installErr := b.installLocalPackage(ctx, environment, targetPath, false)
@@ -681,6 +704,12 @@ func (b Backend) runUpdate(ctx context.Context) error {
 		installErr = b.confirmHealthy(startedAfter)
 	}
 	if installErr == nil {
+		if saved != nil {
+			if err := saved.finish(false); err != nil {
+				_ = b.writeUpdateState(UpdateState{State: "completed", StartedAt: started, Info: &info, ErrorCode: "snapshot_cleanup_failed", Error: err.Error()})
+				return err
+			}
+		}
 		_ = b.writeUpdateState(UpdateState{State: "completed", StartedAt: started, Info: &info})
 		return nil
 	}
@@ -690,12 +719,25 @@ func (b Backend) runUpdate(ctx context.Context) error {
 	}
 	_ = b.writeUpdateState(UpdateState{State: "rolling_back", StartedAt: started, Info: &info, ErrorCode: "update_verification_failed", Error: installErr.Error()})
 	rollbackStarted := time.Now().UTC().Add(-time.Second)
-	rollbackErr := b.installLocalPackage(ctx, environment, rollbackPath, true)
+	// A canceled download/installation must not also cancel its recovery.
+	recovery, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	rollbackErr := b.stopAndWait()
 	if rollbackErr == nil {
-		rollbackErr = b.verifyInstalledVersion(ctx, strings.TrimPrefix(rollbackTag, "v"))
+		rollbackErr = saved.finish(true)
+	}
+	if rollbackErr == nil {
+		rollbackErr = b.installLocalPackage(recovery, environment, rollbackPath, true)
+	}
+	if rollbackErr == nil {
+		rollbackErr = b.verifyInstalledVersion(recovery, strings.TrimPrefix(rollbackTag, "v"))
 	}
 	if rollbackErr == nil && settings.Enabled {
-		rollbackErr = b.confirmHealthy(rollbackStarted)
+		if !serviceRunning(b.Root, "rule-bot-client") {
+			rollbackErr = b.startAndConfirm(recovery)
+		} else {
+			rollbackErr = b.confirmHealthy(rollbackStarted)
+		}
 	}
 	if rollbackErr != nil {
 		combined := fmt.Errorf("update failed: %v; rollback failed: %w", installErr, rollbackErr)
@@ -720,15 +762,36 @@ func (b Backend) startUpdateWorker() (map[string]any, error) {
 	}
 	defer null.Close()
 	command := exec.Command(executable, "update_worker")
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	command.ExtraFiles = []*os.File{writer}
+	command.Env = append(os.Environ(), "RULE_BOT_CLIENT_UPDATE_NOTIFY=1")
 	command.Stdin = null
 	command.Stdout = null
 	command.Stderr = null
 	if err := command.Start(); err != nil {
+		writer.Close()
 		return nil, err
 	}
+	writer.Close()
 	pid := command.Process.Pid
 	if err := command.Process.Release(); err != nil {
 		return nil, err
+	}
+	_ = reader.SetReadDeadline(time.Now().Add(10 * time.Second))
+	result, err := io.ReadAll(io.LimitReader(reader, 64))
+	if err != nil {
+		return nil, err
+	}
+	switch string(result) {
+	case "ready":
+	case "busy":
+		return nil, ErrBusy
+	default:
+		return nil, errors.New("update worker did not acknowledge startup")
 	}
 	return map[string]any{"ok": true, "state": "accepted", "pid": pid}, nil
 }

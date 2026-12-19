@@ -1,0 +1,215 @@
+/* Let LuCI supply the palette, form controls and section surfaces. */
+.rbc {
+	--rbc-rule: color-mix(in srgb, currentColor 15%, transparent);
+	overflow-wrap: anywhere;
+}
+
+.rbc [hidden] {
+	display: none !important;
+}
+
+.rbc .rbc-body {
+	padding-block: .65rem;
+	padding-inline: clamp(.25rem, 1vw, .85rem);
+}
+
+.rbc .rbc-body > * {
+	margin-block: 0;
+}
+
+.rbc .rbc-body > :not(:empty, [hidden]) ~ :not(:empty, [hidden]) {
+	margin-top: .8rem;
+}
+
+.rbc .rbc-toolbar,
+.rbc .rbc-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: .5rem;
+	min-width: 0;
+}
+
+.rbc .rbc-toolbar {
+	justify-content: space-between;
+	gap: .65rem 1rem;
+}
+
+.rbc .rbc-toolbar > span {
+	flex: 1 1 15rem;
+}
+
+.rbc .rbc-toolbar > .rbc-hint {
+	text-align: end;
+}
+
+.rbc .rbc-actions > * {
+	margin: 0;
+	max-width: 100%;
+}
+
+.rbc .right.rbc-actions,
+.rbc .cbi-page-actions.rbc-actions,
+.rbc .cbi-section-actions .rbc-actions {
+	justify-content: flex-end;
+}
+
+.rbc .rbc-actions.right {
+	margin-top: 1rem;
+}
+
+.rbc .rbc-metrics {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 1rem;
+	padding-block: .4rem 1rem;
+	border-bottom: 1px solid var(--rbc-rule);
+}
+
+.rbc .rbc-metrics dt,
+.rbc .rbc-metrics dd {
+	float: none;
+	text-align: start;
+	width: auto;
+	margin: 0;
+	line-height: 1.5;
+}
+
+.rbc .rbc-metrics dd {
+	font-size: 1.1em;
+	font-weight: 600;
+	margin-top: .3rem;
+	font-variant-numeric: tabular-nums;
+}
+
+.rbc .rbc-metrics dt,
+.rbc .rbc-hint,
+.rbc .rbc-meta {
+	font-size: .925em;
+	font-weight: normal;
+	opacity: .85;
+}
+
+.rbc h2 .rbc-meta {
+	font-size: .65em;
+	color: inherit;
+}
+
+.rbc .rbc-state::before {
+	content: "";
+	display: inline-block;
+	width: .58em;
+	height: .58em;
+	border-radius: 50%;
+	vertical-align: .06em;
+	margin-inline-end: .45em;
+	background-color: currentColor;
+}
+
+.rbc .rbc-ok::before { background-color: #1b9c69; }
+.rbc .rbc-warn::before { background-color: #d98721; }
+.rbc .rbc-state.rbc-warn { font-weight: 600; }
+
+.rbc .rbc-actions .rbc-delete {
+	background: transparent;
+	border-color: transparent;
+	box-shadow: none;
+	color: inherit;
+	text-shadow: none;
+}
+
+.rbc .rbc-actions .rbc-delete:hover {
+	text-decoration: underline;
+	border-color: currentColor;
+}
+
+.rbc .rbc-advanced {
+	border-top: 1px solid var(--rbc-rule);
+	padding-block: .65rem;
+}
+
+.rbc summary {
+	cursor: pointer;
+	width: fit-content;
+	padding-block: .25em;
+}
+
+.rbc .rbc-advanced > summary {
+	font-weight: 600;
+}
+
+.rbc .rbc-search input {
+	flex: 1 1 12rem;
+	min-width: 0;
+	margin: 0;
+}
+
+.rbc .rbc-path,
+pre.rbc-output {
+	font-family: ui-monospace, monospace;
+	font-size: .95em;
+}
+
+pre.rbc-output {
+	box-sizing: border-box;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	max-width: 100%;
+	max-height: 48vh;
+	overflow: auto;
+	line-height: 1.55;
+}
+
+.rbc :focus-visible,
+.rbc .cbi-checkbox input:focus-visible + label,
+pre.rbc-output:focus-visible {
+	outline: 2px solid currentColor;
+	outline-offset: 2px;
+}
+
+.rbc .table .td {
+	white-space: normal;
+	overflow-wrap: anywhere;
+	vertical-align: middle;
+	font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+	.rbc .rbc-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.rbc .rbc-toolbar > .rbc-hint { text-align: start; }
+	.rbc .cbi-section-actions .rbc-actions { justify-content: flex-start; }
+	.rbc .rbc-actions .cbi-button { min-height: 2.25rem; }
+}
+
+@media (max-width: 600px) {
+	.rbc .cbi-section-actions .rbc-actions > .cbi-button {
+		flex: 1 0 auto;
+		width: auto;
+		white-space: normal;
+	}
+	.rbc .table { display: block; width: 100%; }
+	.rbc .table .tr.table-titles { display: none; }
+	.rbc .table .tr:not(.table-titles) {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		padding-block: .45rem;
+		border-bottom: 1px solid var(--rbc-rule);
+	}
+	.rbc .table .tr .td {
+		display: block;
+		width: auto;
+		min-width: 0;
+		text-align: start;
+		overflow: visible;
+	}
+	.rbc .table .td[data-title]:not(.cbi-section-actions)::before {
+		content: attr(data-title);
+		display: block;
+		font-size: .875em;
+		font-weight: normal;
+		opacity: .85;
+	}
+	.rbc .table .td.cbi-section-actions { grid-column: 1 / -1; }
+	.rbc .table .td.cbi-section-actions::before { display: none; }
+	.rbc .rbc-search input { flex-basis: 100%; }
+}

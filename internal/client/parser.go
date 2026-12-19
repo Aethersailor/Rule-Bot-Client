@@ -6,8 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
-	"strings"
+	"strconv"
 )
 
 const maxLogLineSize = 256 * 1024
@@ -15,9 +14,9 @@ const maxLogLineSize = 256 * 1024
 var (
 	errLineTooLong = errors.New("line exceeds configured limit")
 	arrowMarker    = []byte(" --> ")
-	successMarker  = []byte(" match Match using ")
+	successMarker  = []byte("match Match using ")
 	failureMarker  = []byte("(match Match/)")
-	errorMarker    = []byte(" error:")
+	errorMarker    = []byte("error:")
 )
 
 func parseLogLine(line []byte, includeFailed, includeSingleLabel bool) (string, bool, error) {
@@ -64,26 +63,43 @@ func plainJSONString(value []byte) bool {
 }
 
 func parseLogPayload(payload []byte, includeFailed, includeSingleLabel bool) (string, bool, error) {
-	end := bytes.Index(payload, successMarker)
-	if end < 0 {
-		if !includeFailed || !bytes.Contains(payload, failureMarker) {
-			return "", false, nil
-		}
-		end = bytes.Index(payload, errorMarker)
-		if end < 0 {
-			return "", false, nil
-		}
-	}
-	arrow := bytes.LastIndex(payload[:end], arrowMarker)
-	if arrow < 0 {
+	// Bind the result to the destination immediately after the first arrow.
+	// Proxy names and error messages may contain their own markers.
+	prefix, rest, ok := bytes.Cut(payload, arrowMarker)
+	if !ok || bytes.Contains(prefix, errorMarker) {
 		return "", false, nil
 	}
-	target := strings.TrimSpace(string(payload[arrow+len(arrowMarker) : end]))
-	host, _, err := net.SplitHostPort(target)
-	if err != nil {
+	target, result, ok := bytes.Cut(rest, []byte(" "))
+	if !ok {
 		return "", false, nil
 	}
-	domain, ok := normalizeDomain(host, includeSingleLabel)
+	if proxy, success := bytes.CutPrefix(result, successMarker); success {
+		if len(bytes.TrimSpace(proxy)) == 0 || bytes.Contains(prefix, failureMarker) {
+			return "", false, nil
+		}
+	} else if includeFailed && bytes.HasPrefix(result, errorMarker) &&
+		(len(result) == len(errorMarker) || result[len(errorMarker)] == ' ') {
+		marker := bytes.LastIndex(prefix, []byte("(match "))
+		if marker < 0 || (marker > 0 && prefix[marker-1] != ' ') ||
+			!bytes.HasPrefix(prefix[marker:], failureMarker) {
+			return "", false, nil
+		}
+		after := prefix[marker+len(failureMarker):]
+		if len(after) != 0 && after[0] != ' ' {
+			return "", false, nil
+		}
+	} else {
+		return "", false, nil
+	}
+	host, port, ok := bytes.Cut(target, []byte(":"))
+	if !ok || len(port) > 5 || len(bytes.TrimSpace(host)) != len(host) {
+		return "", false, nil
+	}
+	number, err := strconv.ParseUint(string(port), 10, 16)
+	if err != nil || number == 0 {
+		return "", false, nil
+	}
+	domain, ok := normalizeDomain(string(host), includeSingleLabel)
 	return domain, ok, nil
 }
 
@@ -91,14 +107,14 @@ func readBoundedLine(reader *bufio.Reader, scratch *[]byte, limit int) ([]byte, 
 	*scratch = (*scratch)[:0]
 	for {
 		fragment, err := reader.ReadSlice('\n')
-		if len(*scratch) == 0 && err == nil {
-			return trimLineEnding(fragment), nil
-		}
 		if len(*scratch)+len(fragment) > limit {
 			for errors.Is(err, bufio.ErrBufferFull) {
 				_, err = reader.ReadSlice('\n')
 			}
 			return nil, errLineTooLong
+		}
+		if len(*scratch) == 0 && err == nil {
+			return trimLineEnding(fragment), nil
 		}
 		*scratch = append(*scratch, fragment...)
 		if errors.Is(err, bufio.ErrBufferFull) {
@@ -116,7 +132,7 @@ func trimLineEnding(line []byte) []byte {
 
 func consumeLogStream(reader io.Reader, includeFailed, includeSingleLabel bool, submit func(string) bool, malformed func(error)) error {
 	buffered := bufio.NewReaderSize(reader, 64*1024)
-	scratch := make([]byte, 0, 64*1024)
+	var scratch []byte
 	for {
 		line, err := readBoundedLine(buffered, &scratch, maxLogLineSize)
 		if len(line) != 0 {

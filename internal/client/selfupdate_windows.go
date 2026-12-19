@@ -181,9 +181,34 @@ func startWindowsUpdateTarget(plan windowsUpdatePlan, recovered bool) error {
 	if err := command.Start(); err != nil {
 		return err
 	}
-	_ = command.Process.Release()
-	return nil
+	if recovered {
+		// A previous release need not understand the readiness protocol.
+		_ = command.Process.Release()
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	timer := time.NewTimer(2 * time.Minute)
+	defer timer.Stop()
+	poll := time.NewTicker(100 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case err := <-done:
+			return errors.Join(errors.New("updated collector exited before it was ready"), err)
+		case <-poll.C:
+			if _, err := os.Stat(filepath.Join(plan.WorkDir, "ready")); err == nil {
+				return nil
+			}
+		case <-timer.C:
+			// A large history may still be loading. Don't replace a running
+			// process or report success without a positive acknowledgement.
+			return errReadinessTimeout
+		}
+	}
 }
+
+var errReadinessTimeout = errors.New("updated collector did not confirm readiness in time")
 
 func RunClientUpdateHelper(planPath string) error {
 	data, err := os.ReadFile(planPath)
@@ -209,6 +234,10 @@ func RunClientUpdateHelper(planPath string) error {
 		return err
 	}
 	if err := startWindowsUpdateTarget(plan, false); err != nil {
+		if errors.Is(err, errReadinessTimeout) {
+			writeWindowsUpdateStatus(plan.StatusPath, "unconfirmed", err)
+			return err
+		}
 		restoreErr := replaceWindowsExecutable(plan.Backup, plan.Target, 5*time.Second)
 		var restartErr error
 		if restoreErr == nil {
@@ -228,15 +257,18 @@ func CleanupClientUpdateTemp() {
 		return
 	}
 	_ = os.Unsetenv(updateCleanupEnvironment)
+	plan := windowsUpdatePlan{
+		WorkDir: directory, Payload: filepath.Join(directory, "payload"),
+		Backup: filepath.Join(directory, "backup"), Target: "rule-bot-client.exe",
+	}
+	if validWindowsUpdatePlan(plan) != nil {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(directory, "ready"), nil, 0o600); err != nil {
+		return
+	}
 	go func() {
 		time.Sleep(2 * time.Second)
-		var plan windowsUpdatePlan
-		plan.WorkDir = directory
-		plan.Payload = filepath.Join(directory, "payload")
-		plan.Backup = filepath.Join(directory, "backup")
-		plan.Target = "rule-bot-client.exe"
-		if validWindowsUpdatePlan(plan) == nil {
-			_ = os.RemoveAll(directory)
-		}
+		_ = os.RemoveAll(directory)
 	}()
 }

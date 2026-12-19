@@ -18,22 +18,30 @@ func normalizeDomain(raw string, includeSingleLabel bool) (string, bool) {
 	if domain == "" || len(domain) > 253 {
 		return "", false
 	}
-	if _, err := netip.ParseAddr(domain); err == nil {
+	if !includeSingleLabel && !strings.Contains(domain, ".") {
 		return "", false
 	}
-	labels := strings.Split(domain, ".")
-	if len(labels) == 1 && !includeSingleLabel {
-		return "", false
-	}
-	for _, label := range labels {
+	numeric := true
+	for label := range strings.SplitSeq(domain, ".") {
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return "", false
 		}
 		for index := 0; index < len(label); index++ {
 			char := label[index]
-			if (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') || char == '-' || char == '_' {
+			if char >= '0' && char <= '9' {
 				continue
 			}
+			if (char >= 'a' && char <= 'z') || char == '-' || char == '_' {
+				numeric = false
+				continue
+			}
+			return "", false
+		}
+	}
+	// A colon is already invalid in a label. Only all-numeric labels can
+	// still be an IP address.
+	if numeric {
+		if _, err := netip.ParseAddr(domain); err == nil {
 			return "", false
 		}
 	}

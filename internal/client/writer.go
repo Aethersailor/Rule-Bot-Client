@@ -53,6 +53,11 @@ func openOutput(path string, interval time.Duration, cachePath string) (*outputS
 		return fail(err)
 	}
 	openedSet = set
+	// Check again on the first append. A quiet controller may not produce
+	// a domain for hours after startup.
+	if err := ensureStorageReserve(path, storageCheckWindow); err != nil {
+		return fail(fmt.Errorf("preserve output storage reserve: %w", err))
+	}
 	if repairTail {
 		if _, err := file.WriteString("\n"); err != nil {
 			return fail(fmt.Errorf("repair output tail: %w", err))
@@ -137,7 +142,7 @@ func (s *outputStore) Run(domains <-chan capturedDomain, eligible *eligibleLog) 
 			return err
 		}
 		if eligible != nil {
-			eligible.size.Store(eligible.next)
+			eligible.publish()
 		}
 		return nil
 	}

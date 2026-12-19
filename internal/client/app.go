@@ -13,8 +13,10 @@ import (
 )
 
 const (
-	candidateQueueSize = 1024
-	writeQueueSize     = 1024
+	candidateQueueSize     = 1024
+	writeQueueSize         = 1024
+	maxConcurrentSnapshots = 2
+	stableLogStream        = 5 * time.Second
 )
 
 func CheckConfig(cfg Config) error {
@@ -42,6 +44,12 @@ func CheckConfig(cfg Config) error {
 }
 
 func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
+	return RunWithReady(ctx, cfg, logger, nil)
+}
+
+// RunWithReady calls ready once after all local resources are initialized.
+// A quiet controller need not send headers or emit any events for this to happen.
+func RunWithReady(ctx context.Context, cfg Config, logger *log.Logger, ready func()) error {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
@@ -72,20 +80,6 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	}
 	defer store.Close()
 	logger.Printf("INFO output=%s domain_mode=%s existing_domains=%d", cfg.Output, cfg.DomainMode, seen.Len())
-	reporter := newStatusReporter(cfg, store, seen.Len())
-	statusDone := make(chan struct{})
-	if reporter != nil {
-		statusStopped := make(chan struct{})
-		go func() {
-			reporter.run(statusDone)
-			close(statusStopped)
-		}()
-		defer func() {
-			close(statusDone)
-			<-statusStopped
-		}()
-	}
-
 	var sender *ruleBotSender
 	if cfg.RuleBot.Enabled {
 		delivery := cfg.RuleBot
@@ -106,6 +100,22 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		)
 	}
 
+	reporter := newStatusReporter(cfg, store, seen.Len())
+	if reporter != nil {
+		statusDone := make(chan struct{})
+		statusStopped := make(chan struct{})
+		go func() {
+			reporter.run(statusDone)
+			close(statusStopped)
+		}()
+		defer func() {
+			close(statusDone)
+			<-statusStopped
+		}()
+	}
+	if ready != nil {
+		ready()
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	candidates := make(chan string, candidateQueueSize)
@@ -169,11 +179,12 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	}()
 
 	var readers sync.WaitGroup
+	snapshotSlots := make(chan struct{}, maxConcurrentSnapshots)
 	for _, instance := range instances {
 		readers.Add(1)
 		go func(instance *controllerInstance) {
 			defer readers.Done()
-			runInstance(runCtx, instance, cfg, candidates, logger, reporter)
+			runInstance(runCtx, instance, cfg, candidates, logger, reporter, snapshotSlots)
 		}(instance)
 	}
 
@@ -248,7 +259,7 @@ func ruleBotProxyMode(cfg RuleBotConfig) string {
 	}
 }
 
-func runInstance(ctx context.Context, instance *controllerInstance, cfg Config, candidates chan<- string, logger *log.Logger, reporter *statusReporter) {
+func runInstance(ctx context.Context, instance *controllerInstance, cfg Config, candidates chan<- string, logger *log.Logger, reporter *statusReporter, snapshotSlots chan struct{}) {
 	delay := instance.config.Reconnect.InitialDelay.Value()
 	maxDelay := instance.config.Reconnect.MaxDelay.Value()
 	lastError := ""
@@ -271,6 +282,7 @@ func runInstance(ctx context.Context, instance *controllerInstance, cfg Config, 
 	for {
 		body, err := instance.openLogs(ctx)
 		if err == nil {
+			opened := time.Now()
 			reporter.connected(instance.config.Name)
 			if outageStarted.IsZero() {
 				logger.Printf("INFO instance=%s connected url=%s", instance.config.Name, instance.config.URL)
@@ -283,17 +295,18 @@ func runInstance(ctx context.Context, instance *controllerInstance, cfg Config, 
 					retryAttempts,
 				)
 			}
-			delay = instance.config.Reconnect.InitialDelay.Value()
-			lastError = ""
-			lastErrorLog = time.Time{}
-			outageStarted = time.Time{}
-			retryAttempts = 0
 			select {
 			case snapshotSlot <- struct{}{}:
 				snapshots.Add(1)
 				go func() {
 					defer snapshots.Done()
 					defer func() { <-snapshotSlot }()
+					select {
+					case snapshotSlots <- struct{}{}:
+						defer func() { <-snapshotSlots }()
+					case <-ctx.Done():
+						return
+					}
 					snapshotCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 					defer cancel()
 					if snapshotErr := instance.snapshot(snapshotCtx, cfg.IncludeSingleLabelHosts, submit); snapshotErr != nil && ctx.Err() == nil {
@@ -311,6 +324,14 @@ func runInstance(ctx context.Context, instance *controllerInstance, cfg Config, 
 				}
 			})
 			_ = body.Close()
+			// A controller may accept /logs and close it immediately. Only
+			// reset backoff after a stable stream, including a quiet one.
+			if time.Since(opened) >= stableLogStream {
+				delay = instance.config.Reconnect.InitialDelay.Value()
+				lastError = ""
+				outageStarted = time.Time{}
+				retryAttempts = 0
+			}
 		}
 		if ctx.Err() != nil {
 			return
@@ -338,20 +359,13 @@ func runInstance(ctx context.Context, instance *controllerInstance, cfg Config, 
 			lastError = errorText
 			lastErrorLog = time.Now()
 		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
+		if !waitForRetry(ctx, wait) {
 			return
-		case <-timer.C:
 		}
-		if delay < maxDelay {
+		if delay < maxDelay/2 {
 			delay *= 2
-			if delay > maxDelay {
-				delay = maxDelay
-			}
+		} else {
+			delay = maxDelay
 		}
 	}
 }

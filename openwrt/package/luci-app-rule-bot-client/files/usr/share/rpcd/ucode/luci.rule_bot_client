@@ -8,7 +8,7 @@ const helper = '/usr/libexec/rule-bot-client-openwrt';
 const runtime_dir = '/var/run/rule-bot-client';
 const request_dir = `${runtime_dir}/rpc`;
 const allowed_actions = {
-	config: true, config_edit: true, status: true, probe: true, domains: true, export: true,
+	config: true, config_edit: true, status: true, summary: true, probe: true, domains: true, export: true,
 	logs: true, backup: true, upgrade: true, update_status: true, update_check: true,
 	update_config: true, update_start: true, save: true, clear: true, restore: true, restore_upload: true, service: true
 };
@@ -22,23 +22,23 @@ function invoke(action, args) {
 			return { ok: false, error_code: 'backend_request_failed', error: `Unable to create the Rule-Bot Client request directory (${fs_error()})` };
 	}
 
-	const uuid = replace(trim(readfile('/proc/sys/kernel/random/uuid')), '-', '');
-	const request = `${request_dir}/${uuid}.json`;
-	if (writefile(request, args ?? {}) === null || !chmod(request, 0o600)) {
+	const uuid = length(args) ? replace(trim(readfile('/proc/sys/kernel/random/uuid')), '-', '') : '';
+	const request = uuid ? `${request_dir}/${uuid}.json` : null;
+	if (request && (writefile(request, args) === null || !chmod(request, 0o600))) {
 		const detail = fs_error();
-		unlink(request);
+		if (request) unlink(request);
 		return { ok: false, error_code: 'backend_request_failed', error: `Unable to write the Rule-Bot Client request (${detail})` };
 	}
 	// The command is composed exclusively from the allowlisted action above and
 	// a kernel-generated hexadecimal UUID; no request value reaches the shell.
 	const process = popen(`${helper} ${action} ${uuid}`, 'r');
 	if (!process) {
-		unlink(request);
+		if (request) unlink(request);
 		return { ok: false, error_code: 'backend_start_failed', error: `Unable to start Rule-Bot Client backend (${fs_error()})` };
 	}
 	const stdout = process.read('all');
 	process.close();
-	unlink(request);
+	if (request) unlink(request);
 	if (!stdout)
 		return { ok: false, error_code: 'backend_empty_result', error: 'Rule-Bot Client backend returned no result' };
 	let parsed;
@@ -54,17 +54,19 @@ const methods = {
 	config: { call: function() { return invoke('config', {}); } },
 	config_edit: { call: function() { return invoke('config_edit', {}); } },
 	status: { call: function() { return invoke('status', {}); } },
+	summary: { call: function() { return invoke('summary', {}); } },
 	probe: {
 		args: { id: 'id' },
 		call: function(request) { return invoke('probe', { id: request.args.id }); }
 	},
 	domains: {
-		args: { query: '', offset: 0, limit: 100 },
+		args: { query: '', offset: 0, limit: 100, cursor: '' },
 		call: function(request) {
 			return invoke('domains', {
 				query: request.args.query,
 				offset: request.args.offset,
-				limit: request.args.limit
+				limit: request.args.limit,
+				cursor: request.args.cursor ?? ''
 			});
 		}
 	},
@@ -84,8 +86,8 @@ const methods = {
 		call: function(request) { return invoke('save', request.args.payload); }
 	},
 	clear: {
-		args: { confirm: '' },
-		call: function(request) { return invoke('clear', { confirm: request.args.confirm }); }
+		args: { confirm: '', storage_id: '' },
+		call: function(request) { return invoke('clear', { confirm: request.args.confirm, storage_id: request.args.storage_id ?? '' }); }
 	},
 	restore: {
 		args: { archive: '' },

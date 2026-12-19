@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -163,6 +164,48 @@ func RenderUCI(config UCIConfig) []byte {
 		}
 	}
 	return []byte(output.String())
+}
+
+// Merge only the options managed by this version. A removed source drops
+// its entire section, while unrelated sections and custom lists survive.
+func renderSettings(root string, settings Settings) ([]byte, error) {
+	next := settingsUCI(settings)
+	current, err := loadUCI(rooted(root, settingsPath))
+	if errors.Is(err, os.ErrNotExist) {
+		return RenderUCI(next), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, section := range current.Sections {
+		switch section.Type {
+		case "main", "rule_bot", "source":
+		default:
+			next.Sections = append(next.Sections, section)
+			continue
+		}
+		target := next.section(section.Type, section.Name)
+		if target == nil {
+			continue
+		}
+		// Optional fields missing from the new representation have been
+		// cleared explicitly or no longer apply in the selected mode.
+		switch section.Type {
+		case "main":
+			delete(section.Options, "external_path")
+		case "rule_bot":
+			delete(section.Options, "endpoint")
+			delete(section.Options, "proxy_url")
+		case "source":
+			for _, key := range []string{"url", "tls_server_name", "insecure_skip_verify", "prefer_tls"} {
+				delete(section.Options, key)
+			}
+		}
+		maps.Copy(section.Options, target.Options)
+		target.Options = section.Options
+		target.Lists = section.Lists
+	}
+	return RenderUCI(next), nil
 }
 
 func quoteUCI(value string) string {

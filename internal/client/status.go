@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,12 +14,14 @@ const runtimeStatusVersion = 1
 const runtimeStatusRefreshInterval = 5 * time.Second
 
 type RuntimeStatus struct {
-	Version   int                       `json:"version"`
-	StartedAt time.Time                 `json:"started_at"`
-	UpdatedAt time.Time                 `json:"updated_at"`
-	Instances map[string]InstanceStatus `json:"instances"`
-	Output    OutputStatus              `json:"output"`
-	RuleBot   RuleBotStatus             `json:"rule_bot"`
+	Version    int                       `json:"version"`
+	Generation string                    `json:"generation,omitempty"`
+	Ready      bool                      `json:"ready"`
+	StartedAt  time.Time                 `json:"started_at"`
+	UpdatedAt  time.Time                 `json:"updated_at"`
+	Instances  map[string]InstanceStatus `json:"instances"`
+	Output     OutputStatus              `json:"output"`
+	RuleBot    RuleBotStatus             `json:"rule_bot"`
 }
 
 type InstanceStatus struct {
@@ -72,10 +75,12 @@ func newStatusReporter(cfg Config, store *outputStore, existingDomains int) *sta
 		stateFile: cfg.RuleBot.StateFile,
 		store:     store,
 		status: RuntimeStatus{
-			Version:   runtimeStatusVersion,
-			StartedAt: now,
-			UpdatedAt: now,
-			Instances: instances,
+			Version:    runtimeStatusVersion,
+			Generation: cfg.Generation,
+			Ready:      true,
+			StartedAt:  now,
+			UpdatedAt:  now,
+			Instances:  instances,
 			Output: OutputStatus{
 				Path:    cfg.Output,
 				Domains: uint64(existingDomains),
@@ -94,13 +99,18 @@ func (r *statusReporter) run(done <-chan struct{}) {
 	for {
 		select {
 		case <-done:
-			r.refreshStorage()
+			r.mutex.Lock()
+			r.status.Ready = false
+			for name, instance := range r.status.Instances {
+				instance.Connected = false
+				r.status.Instances[name] = instance
+			}
+			r.mutex.Unlock()
 			r.write()
 			return
 		case <-r.dirty:
 		case <-ticker.C:
 		}
-		r.refreshStorage()
 		r.write()
 	}
 }
@@ -152,7 +162,6 @@ func (r *statusReporter) event(name string) {
 	status.CapturedEvents++
 	r.status.Instances[name] = status
 	r.mutex.Unlock()
-	r.markDirty()
 }
 
 func (r *statusReporter) acceptedDomain() {
@@ -162,39 +171,39 @@ func (r *statusReporter) acceptedDomain() {
 	r.mutex.Lock()
 	r.status.Output.Domains++
 	r.mutex.Unlock()
-	r.markDirty()
 }
 
-func (r *statusReporter) refreshStorage() {
-	r.mutex.Lock()
-	r.status.Output.Bytes = r.store.durable.Load()
-	if r.status.RuleBot.Enabled && r.stateFile != "" {
+func (r *statusReporter) refreshStorage(status *RuntimeStatus) {
+	status.Output.Bytes = r.store.durable.Load()
+	if status.RuleBot.Enabled && r.stateFile != "" {
 		if state, exists, err := loadRuleBotState(r.stateFile); err == nil && exists {
-			r.status.RuleBot.Offset = state.Offset
-			r.status.RuleBot.Pending = len(state.Pending)
-			r.status.RuleBot.UnscannedBytes = max(0, r.status.Output.Bytes-state.Offset)
+			status.RuleBot.Offset = state.Offset
+			status.RuleBot.Pending = len(state.Pending)
+			status.RuleBot.UnscannedBytes = max(0, status.Output.Bytes-state.Offset)
 			if state.Version == ruleBotStateVersion {
-				r.status.RuleBot.UnscannedBytes = 0
+				status.RuleBot.UnscannedBytes = 0
 				if info, err := os.Stat(r.stateFile + ".eligible"); err == nil {
-					r.status.RuleBot.UnscannedBytes = max(0, info.Size()-state.EligibleOffset)
+					status.RuleBot.UnscannedBytes = max(0, info.Size()-state.EligibleOffset)
 				}
 			}
-			r.status.RuleBot.NextRetryAt = time.Time{}
+			status.RuleBot.NextRetryAt = time.Time{}
 			for _, pending := range state.Pending {
-				if r.status.RuleBot.NextRetryAt.IsZero() || pending.NextAttempt.Before(r.status.RuleBot.NextRetryAt) {
-					r.status.RuleBot.NextRetryAt = pending.NextAttempt
+				if status.RuleBot.NextRetryAt.IsZero() || pending.NextAttempt.Before(status.RuleBot.NextRetryAt) {
+					status.RuleBot.NextRetryAt = pending.NextAttempt
 				}
 			}
 		}
 	}
-	r.mutex.Unlock()
 }
 
 func (r *statusReporter) write() {
 	r.mutex.Lock()
-	r.status.UpdatedAt = time.Now().UTC()
-	data, err := json.Marshal(r.status)
+	status := r.status
+	status.Instances = maps.Clone(status.Instances)
 	r.mutex.Unlock()
+	status.UpdatedAt = time.Now().UTC()
+	r.refreshStorage(&status)
+	data, err := json.Marshal(status)
 	if err != nil {
 		return
 	}

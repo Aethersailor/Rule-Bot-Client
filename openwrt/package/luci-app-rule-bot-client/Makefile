@@ -7,6 +7,11 @@ PKG_LICENSE:=AGPL-3.0-only
 PKG_MAINTAINER:=Aethersailor
 PKG_BUILD_DEPENDS:=luci-base/host
 
+# Some themes key their browser cache only on the LuCI release. Keep menu
+# URLs stable and give the application modules their own package revision.
+RBC_MODULE:=rule_bot_client_v$(subst -,_,$(subst .,_,$(PKG_VERSION)))_$(PKG_RELEASE)
+RBC_RES:=/www/luci-static/resources
+
 include $(INCLUDE_DIR)/package.mk
 
 define Package/luci-app-rule-bot-client
@@ -33,7 +38,6 @@ endef
 
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
-	cp $(CURDIR)/src/rule-bot-client $(PKG_BUILD_DIR)/rule-bot-client
 	cp $(CURDIR)/src/rule-bot-client-openwrt $(PKG_BUILD_DIR)/rule-bot-client-openwrt
 endef
 
@@ -51,8 +55,8 @@ endef
 
 define Package/luci-app-rule-bot-client/install
 	$(INSTALL_DIR) $(1)/usr/bin $(1)/usr/libexec $(1)/etc/init.d $(1)/etc/config
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/rule-bot-client $(1)/usr/bin/rule-bot-client
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/rule-bot-client-openwrt $(1)/usr/libexec/rule-bot-client-openwrt
+	$(LN) ../libexec/rule-bot-client-openwrt $(1)/usr/bin/rule-bot-client
 	$(INSTALL_BIN) ./files/etc/init.d/rule-bot-client $(1)/etc/init.d/rule-bot-client
 	$(INSTALL_CONF) ./files/etc/config/rule_bot_client $(1)/etc/config/rule_bot_client
 
@@ -70,9 +74,12 @@ define Package/luci-app-rule-bot-client/install
 	$(INSTALL_DIR) $(1)/usr/lib/lua/luci/i18n
 	$(STAGING_DIR_HOSTPKG)/bin/po2lmo ./po/zh_Hans/rule_bot_client.po $(1)/usr/lib/lua/luci/i18n/rule_bot_client.zh-cn.lmo
 
-	$(INSTALL_DIR) $(1)/www/luci-static/resources/rule_bot_client $(1)/www/luci-static/resources/view/rule_bot_client
-	$(INSTALL_DATA) ./files/www/luci-static/resources/rule_bot_client/*.js $(1)/www/luci-static/resources/rule_bot_client/
-	$(INSTALL_DATA) ./files/www/luci-static/resources/view/rule_bot_client/*.js $(1)/www/luci-static/resources/view/rule_bot_client/
+	$(INSTALL_DIR) $(1)$(RBC_RES)/$(RBC_MODULE) $(1)$(RBC_RES)/view/$(RBC_MODULE)
+	$(INSTALL_DATA) ./files$(RBC_RES)/rule_bot_client/* $(1)$(RBC_RES)/$(RBC_MODULE)/
+	$(INSTALL_DATA) ./files$(RBC_RES)/view/rule_bot_client/*.js $(1)$(RBC_RES)/view/$(RBC_MODULE)/
+	$(SED) 's|"rule_bot_client/|"$(RBC_MODULE)/|g' $(1)/usr/share/luci/menu.d/luci-app-rule-bot-client.json
+	$(SED) 's|require rule_bot_client\.|require $(RBC_MODULE).|g' -e 's|rule_bot_client/style.css|$(RBC_MODULE)/style.css|g' \
+		$(1)$(RBC_RES)/$(RBC_MODULE)/widgets.js $(1)$(RBC_RES)/view/$(RBC_MODULE)/*.js
 endef
 
 define Package/luci-app-rule-bot-client/postinst
@@ -81,7 +88,10 @@ define Package/luci-app-rule-bot-client/postinst
 /bin/mkdir -p /etc/crontabs
 /bin/touch /etc/crontabs/root
 cron_line='17 4 * * * /usr/libexec/rule-bot-client-openwrt update_auto >/dev/null 2>&1'
-/bin/grep -Fqx "$${cron_line}" /etc/crontabs/root || /usr/bin/printf '%s\n' "$${cron_line}" >> /etc/crontabs/root
+if ! /bin/grep -Fqx "$${cron_line}" /etc/crontabs/root; then
+	/usr/bin/printf '%s\n' "$${cron_line}" >> /etc/crontabs/root || exit 1
+	/etc/init.d/cron restart >/dev/null 2>&1 || true
+fi
 initialize_output=$$(/usr/libexec/rule-bot-client-openwrt initialize 2>&1)
 initialize_status=$$?
 if [ "$${initialize_status}" -ne 0 ]; then
@@ -95,7 +105,6 @@ if [ "$${initialize_status}" -eq 0 ]; then
 else
 	/etc/init.d/rule-bot-client stop >/dev/null 2>&1 || true
 fi
-/etc/init.d/cron restart >/dev/null 2>&1 || true
 (
 	/bin/sleep 1
 	/etc/init.d/rpcd reload >/dev/null 2>&1 || true
@@ -108,15 +117,16 @@ define Package/luci-app-rule-bot-client/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 cron_line='17 4 * * * /usr/libexec/rule-bot-client-openwrt update_auto >/dev/null 2>&1'
-if [ -f /etc/crontabs/root ]; then
-	temporary=$$(mktemp /tmp/rule-bot-client-cron.XXXXXX) || exit 1
-	/bin/grep -Fvx "$${cron_line}" /etc/crontabs/root > "$${temporary}" || true
-	/bin/cat "$${temporary}" > /etc/crontabs/root
-	/bin/rm -f "$${temporary}"
+if [ -f /etc/crontabs/root ] && /bin/grep -Fqx "$${cron_line}" /etc/crontabs/root; then
+	temporary=$$(mktemp /etc/crontabs/.rule-bot-client.XXXXXX) || exit 1
+	trap '/bin/rm -f "$${temporary}"' EXIT
+	/bin/grep -Fvx "$${cron_line}" /etc/crontabs/root > "$${temporary}" || [ "$$?" -eq 1 ] || exit 1
+	/bin/mv -f "$${temporary}" /etc/crontabs/root || exit 1
+	trap - EXIT
+	/etc/init.d/cron restart >/dev/null 2>&1 || true
 fi
 /etc/init.d/rule-bot-client stop >/dev/null 2>&1 || true
 /etc/init.d/rule-bot-client disable >/dev/null 2>&1 || true
-/etc/init.d/cron restart >/dev/null 2>&1 || true
 exit 0
 endef
 

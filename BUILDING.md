@@ -1,12 +1,18 @@
 # 构建与发布
 
-项目由维护者人工测试，不配置自动测试、静态扫描、性能或体积门禁。普通提交和 PR 不运行构建，也不下载 OpenWrt SDK 或生成发布包。
+维护者手动验证功能、性能和体积。现有 CodeQL 工作流会在推送、PR 和定时任务中运行分析，包含 Linux、Windows 和 FreeBSD 的 Go 构建。普通提交和 PR 不下载 OpenWrt SDK，也不生成发布包。
+
+`go.mod` 声明 Go 语言的最低版本，`.go-version` 固定通用程序与 OpenWrt 的发布编译器。Docker 构建使用 Dockerfile 独立固定的 Go 镜像和摘要。比较体积或性能时应固定编译器、构建参数、输入和目标架构。可执行文件长度、压缩包大小、安装占用及进程常驻内存分别统计。
 
 正式发布由 `release.yml` 编排。OpenWrt 构建通过可复用工作流加入同一依赖图，发布任务在所有产物就绪后才分配 runner，不轮询等待另一条工作流。
 
 ## OpenWrt 软件包
 
-`scripts/openwrt-targets.json` 保存实际 Go ABI、包架构及包格式的映射。目前 61 个软件包对应 13 组 Go ABI。每组只编译一次客户端和 OpenWrt 后端；IPK 与 APK 复用这些静态二进制。
+`scripts/openwrt-targets.json` 保存 Go ABI、包架构和包格式的映射。61 个软件包对应 13 组 Go ABI。每组编译一次 `cmd/rule-bot-client-openwrt`，IPK 与 APK 复用同一静态程序。
+
+包中 `/usr/libexec/rule-bot-client-openwrt` 是管理入口，`/usr/bin/rule-bot-client` 是指向它的相对链接，程序按启动名称选择入口。前者供 rpcd、安装脚本和更新任务使用，后者由 procd 以 nobody 身份运行。两者保留各自的启动方式，管理动作无需常驻进程。OpenWrt 的升级由包管理器完成。重建旧标签时，构建脚本仍支持旧版的两个独立程序。
+
+LuCI 的菜单地址和翻译域保持不变。打包时按软件包版本及修订号生成资源目录，改写菜单的视图路径、JavaScript 模块引用和样式地址，防止浏览器复用旧脚本。更新页面文案后用 `node scripts/openwrt-i18n.js pot openwrt/package/luci-app-rule-bot-client` 生成模板，同时维护简中翻译。
 
 IPK 和 APK 各使用一个相应版本的官方 SDK，保留原生包格式、LuCI 目录、依赖、配置保留清单和生命周期脚本。SDK 用作打包环境，包内程序的目标架构由 Go 编译参数决定。包架构只在本软件包的 Makefile 定义中指定，不改变 SDK 的工具链或其他软件包架构。
 

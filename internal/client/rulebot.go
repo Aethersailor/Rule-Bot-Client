@@ -24,6 +24,9 @@ const (
 	ruleBotStateVersion  = 3
 	maxRuleBotPending    = 1024
 	maxRuleBotStateBytes = 256 * 1024
+	// Persisted deadlines use wall time. Recheck active retries after the
+	// clock can have been corrected at boot, but never poll an empty queue.
+	maxRetrySleep = time.Minute
 )
 
 var terminalRuleBotStatuses = map[string]struct{}{
@@ -149,10 +152,30 @@ func openRuleBotSender(cfg RuleBotConfig, store *outputStore, cachePath string) 
 	if err := os.MkdirAll(filepath.Dir(cfg.StateFile), 0o750); err != nil {
 		return nil, err
 	}
-	if !exists && !cfg.SendExisting {
-		state.Offset = durable
+	if !exists {
+		for _, suffix := range []string{".eligible", ".sent"} {
+			info, err := os.Stat(cfg.StateFile + suffix)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("inspect Rule-Bot %s journal: %w", suffix, err)
+			}
+			if info.Size() != 0 {
+				return nil, fmt.Errorf("Rule-Bot state is missing but %s is not empty; restore the matching checkpoint and journals", suffix)
+			}
+		}
+		// Persist the import boundary first. A crash during the initial import
+		// can then restart the same migration as an existing v1 checkpoint.
+		state.Version = 1
+		if !cfg.SendExisting {
+			state.Offset = durable
+		}
+		if err := writeRuleBotState(cfg.StateFile, state); err != nil {
+			return nil, err
+		}
 	}
-	eligible, err := openEligibleLog(cfg.StateFile+".eligible", state.Version < ruleBotStateVersion)
+	eligible, err := openEligibleLog(cfg.StateFile+".eligible", state)
 	if err != nil {
 		return nil, err
 	}
@@ -175,8 +198,7 @@ func openRuleBotSender(cfg RuleBotConfig, store *outputStore, cachePath string) 
 		if err := migrateRuleBotState(store.file, durable, &state, eligible, history, rules, cfg.Privacy, index); err != nil {
 			return failHistory(err)
 		}
-	}
-	if err := eligible.resume(&state, index, rules, cfg.Privacy); err != nil {
+	} else if err := eligible.resume(&state, index, rules, cfg.Privacy); err != nil {
 		return failHistory(err)
 	}
 	if state.CaptureClosed && state.Offset < durable {
@@ -301,7 +323,7 @@ func (s *ruleBotSender) Run(ctx context.Context, logger *log.Logger) error {
 		}
 		now := time.Now()
 		if now.Before(s.pauseUntil) {
-			if !waitForRuleBot(ctx, min(250*time.Millisecond, s.pauseUntil.Sub(now))) {
+			if !waitForRetry(ctx, min(maxRetrySleep, s.pauseUntil.Sub(now))) {
 				return nil
 			}
 			continue
@@ -309,19 +331,26 @@ func (s *ruleBotSender) Run(ctx context.Context, logger *log.Logger) error {
 		eligibleSize := s.eligible.size.Load()
 		fresh := s.eligibleOffset < eligibleSize && len(s.pending) < maxRuleBotPending
 		retryIndex := -1
-		wait := 250 * time.Millisecond
+		var nextRetry time.Time
 		for index, pending := range s.pending {
 			if !pending.NextAttempt.After(now) {
 				if retryIndex < 0 || pending.NextAttempt.Before(s.pending[retryIndex].NextAttempt) {
 					retryIndex = index
 				}
-			} else {
-				wait = min(wait, pending.NextAttempt.Sub(now))
+			} else if nextRetry.IsZero() || pending.NextAttempt.Before(nextRetry) {
+				nextRetry = pending.NextAttempt
 			}
 		}
 		if !fresh && retryIndex < 0 {
-			if !waitForRuleBot(ctx, wait) {
+			var retry <-chan time.Time
+			if !nextRetry.IsZero() {
+				retry = time.After(min(maxRetrySleep, time.Until(nextRetry)))
+			}
+			select {
+			case <-ctx.Done():
 				return nil
+			case <-s.eligible.ready:
+			case <-retry:
 			}
 			continue
 		}
@@ -576,6 +605,9 @@ func writeRuleBotState(path string, state ruleBotState) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return fmt.Errorf("create Rule-Bot state directory: %w", err)
 	}
+	if err := ensureStorageReserve(path, maxRuleBotStateBytes); err != nil {
+		return fmt.Errorf("preserve Rule-Bot state storage reserve: %w", err)
+	}
 	temporary, err := os.CreateTemp(filepath.Dir(path), ".rule-bot-client-rulebot-*")
 	if err != nil {
 		return fmt.Errorf("create Rule-Bot state: %w", err)
@@ -618,7 +650,7 @@ func writeRuleBotState(path string, state ruleBotState) error {
 	return nil
 }
 
-func waitForRuleBot(ctx context.Context, delay time.Duration) bool {
+func waitForRetry(ctx context.Context, delay time.Duration) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {

@@ -37,6 +37,20 @@ per-instance output files, reverse DNS, and access-history sidecar logs.
   the output before returning.
 - Configuration changes take effect after a restart.
 
+OpenWrt keeps the existing UCI schema and service paths. The configuration
+editor submits a revision. The backend checks it under the same lock used
+by save, clear, restore, service and update operations. An unchanged save
+does not restart the collector. A changed configuration is validated before
+the old process stops and before any new credentials become visible.
+
+The collector publishes `ready` after opening its output and delivery state.
+OpenWrt checks the configuration generation as well as startup time. Readiness
+is independent of controller connectivity. A quiet controller is valid.
+Event counters are published together at five-second intervals, with prompt
+updates on connection changes and a final report at shutdown. The lightweight
+`summary` RPC skips discovery. The original `status` RPC retains its details.
+Neither call rewrites discovered credentials.
+
 ## Input and parsing
 
 Rule-Bot Client requests `/logs?level=info` over a regular HTTP response stream. It
@@ -70,6 +84,11 @@ suffixes preserves tenant boundaries such as `alice.github.io` versus
 configuration omits `domain_mode`.
 
 ## Durability
+
+The first 65,536 unique fingerprints stay in memory. Larger sets spill to
+4 KiB pages in a disposable cache. The table splits pages in place as it
+grows. A new process reconstructs it from the authoritative files. Output
+space is checked before readiness and again on writes.
 
 The output file is append-only and opened with mode `0600`. A 64 KiB user-space
 buffer is flushed and synchronized at the configured interval. Normal shutdown
@@ -115,6 +134,14 @@ endpoint pauses survive restarts. Retry metadata contains no domains or tokens.
 This gives at-least-once delivery; Rule-Bot's duplicate check makes replay after
 an acknowledgement/state-write crash safe. Downgrading requires restoring the
 pre-upgrade checkpoint, which may safely replay already accepted domains.
+
+Non-empty journals without a checkpoint require explicit recovery. A fresh
+installation records its import boundary before starting the initial scan.
+The OpenWrt updater stops the service and saves rollback copies on each
+source filesystem before installing a new package. The configuration-only
+archive includes a marker that older restore implementations reject, to
+prevent accidental deletion of local data. Clear requests must refer to
+the same storage and output file that the user reviewed.
 
 A server-owned DNS deferral uses the legacy terminal `rejected_policy` status
 and an additional `deferred=true` field. Old clients continue without upgrades;

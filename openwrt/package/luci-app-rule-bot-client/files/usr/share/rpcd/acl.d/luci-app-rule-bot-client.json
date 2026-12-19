@@ -3,15 +3,19 @@
 		"description": "Grant access to fixed Rule-Bot Client management actions",
 		"read": {
 			"cgi-io": [ "exec" ],
-			"file": { "/usr/libexec/rule-bot-client-openwrt export": [ "exec" ] },
+			"file": {
+				"/usr/libexec/rule-bot-client-openwrt export": [ "exec" ],
+				"/usr/libexec/rule-bot-client-openwrt export_stream": [ "exec" ]
+			},
 			"ubus": {
-				"luci.rule_bot_client": [ "config", "status", "probe", "domains", "export", "logs", "upgrade", "update_status" ]
+				"luci.rule_bot_client": [ "config", "status", "summary", "probe", "domains", "export", "logs", "upgrade", "update_status" ]
 			}
 		},
 		"write": {
 			"cgi-io": [ "upload" ],
 			"file": {
 				"/usr/libexec/rule-bot-client-openwrt backup_download": [ "exec" ],
+				"/usr/libexec/rule-bot-client-openwrt backup_config": [ "exec" ],
 				"/var/run/rule-bot-client/rpc/restore-????????????????.tgz": [ "write" ]
 			},
 			"ubus": {

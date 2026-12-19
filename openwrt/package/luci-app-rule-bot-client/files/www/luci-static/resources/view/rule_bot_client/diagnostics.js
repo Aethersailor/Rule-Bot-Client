@@ -3,43 +3,63 @@
 'require rule_bot_client.api as api';
 'require rule_bot_client.widgets as w';
 
+function logs() {
+	return api.logs().catch(error => ({ error }));
+}
+
 return view.extend({
-	load: function() { return Promise.allSettled([ api.logs(), api.status(), api.upgrade() ]); },
+	load: logs,
 
 	render: function(data) {
-		const log = E('pre', { tabindex: 0, style: 'max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere' });
-		const runtime = E('div');
+		const log = E('pre', { class: 'rbc-output', tabindex: 0, 'aria-label': _('Recent service logs') });
+		const error = E('div', { role: 'alert' });
 		const system = E('div');
-		const details = api.detailNode(_('Technical details'), '');
-
-		function update([ logs, status, upgrade ]) {
-			log.textContent = logs.status === 'fulfilled' ? logs.value.lines || _('No logs') : logs.reason.detail || logs.reason.message;
-			if (status.status === 'fulfilled') {
-				details.querySelector('pre').textContent = JSON.stringify(status.value, null, 2);
-				runtime.replaceChildren(details);
-			}
-			else {
-				runtime.replaceChildren(...api.errorNodes(status.reason));
-			}
+		const technical = api.detailNode(_('Technical details'), '');
+		const load = w.button(_('Load diagnostics'), 'cbi-button-neutral', async () => {
+			const [ status, upgrade ] = await Promise.allSettled([ api.details(), api.upgrade() ]);
+			const rows = [];
 			if (upgrade.status === 'fulfilled') {
-				system.replaceChildren(
+				rows.push(
 					w.row(_('Package manager'), upgrade.value.package_manager),
 					w.row(_('Architecture'), upgrade.value.architecture || '–'),
 					w.row(_('sysupgrade keep.d'), upgrade.value.complete ? _('complete') : _('incomplete'))
 				);
 			}
-			else {
-				system.replaceChildren(...api.errorNodes(upgrade.reason));
+			else
+				rows.push(...api.errorNodes(upgrade.reason));
+			if (status.status === 'fulfilled') {
+				const info = status.value;
+				technical.querySelector('pre').textContent = JSON.stringify(info, null, 2);
+				rows.push(w.row(_('Installed version'), info.installed_version || _('Unknown')));
+				if (info.discovery_error)
+					rows.push(E('div', { class: 'alert-message warning' }, [ info.discovery_error ]));
+				rows.push(technical);
+			}
+			else
+				rows.push(...api.errorNodes(status.reason));
+			system.replaceChildren(...rows);
+			load.textContent = _('Refresh diagnostics');
+		});
+
+		function update(result) {
+			if (result.error) {
+				error.replaceChildren(E('div', { class: 'alert-message error' }, api.errorNodes(result.error)));
+				return;
+			}
+			error.replaceChildren();
+			const lines = result.lines || _('No logs');
+			if (log.textContent !== lines) {
+				log.textContent = lines;
+				log.scrollTop = log.scrollHeight;
 			}
 		}
 
 		update(data);
-		return E('div', { class: 'cbi-map' }, [
-			E('h2', {}, [ _('Logs and diagnostics') ]),
+		return w.page(_('Logs and diagnostics'), [
 			w.section(_('Recent service logs'), [
-				log, w.button(_('Refresh'), 'cbi-button-action', () => this.load().then(update))
+				error, log, w.button(_('Refresh logs'), 'cbi-button-action', () => logs().then(update))
 			]),
-			w.section(_('System information'), [ system, runtime ])
+			w.section(_('System information'), [ system, load ])
 		]);
 	},
 

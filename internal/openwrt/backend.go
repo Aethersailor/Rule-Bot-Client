@@ -1,7 +1,6 @@
 package openwrt
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -21,13 +20,6 @@ import (
 type Backend struct {
 	Root    string
 	Testing bool
-}
-
-type fileSnapshot struct {
-	Path   string
-	Exists bool
-	Mode   os.FileMode
-	Data   []byte
 }
 
 func (b Backend) Dispatch(ctx context.Context, action string, payload []byte) (any, error) {
@@ -51,8 +43,10 @@ func (b Backend) Dispatch(ctx context.Context, action string, payload []byte) (a
 			return nil, err
 		}
 		return b.save(ctx, settings)
+	case "summary":
+		return b.status(false)
 	case "status":
-		return b.status()
+		return b.status(true)
 	case "probe":
 		var request struct {
 			ID string `json:"id"`
@@ -66,16 +60,18 @@ func (b Backend) Dispatch(ctx context.Context, action string, payload []byte) (a
 			Query  string `json:"query"`
 			Offset int    `json:"offset"`
 			Limit  int    `json:"limit"`
+			Cursor string `json:"cursor"`
 		}
 		if err := decodeStrict(payload, &request); err != nil {
 			return nil, err
 		}
-		return b.domains(request.Query, request.Offset, request.Limit)
+		return b.domains(request.Query, request.Offset, request.Limit, request.Cursor)
 	case "export":
 		return b.exportDomains()
 	case "clear":
 		var request struct {
-			Confirm string `json:"confirm"`
+			Confirm   string `json:"confirm"`
+			StorageID string `json:"storage_id"`
 		}
 		if err := decodeStrict(payload, &request); err != nil {
 			return nil, err
@@ -83,7 +79,7 @@ func (b Backend) Dispatch(ctx context.Context, action string, payload []byte) (a
 		if request.Confirm != "CLEAR" {
 			return nil, errors.New("clear requires exact confirmation")
 		}
-		return b.clear()
+		return b.clear(request.StorageID)
 	case "logs":
 		return b.logs()
 	case "service":
@@ -93,9 +89,11 @@ func (b Backend) Dispatch(ctx context.Context, action string, payload []byte) (a
 		if err := decodeStrict(payload, &request); err != nil {
 			return nil, err
 		}
-		return b.service(request.Action)
+		return b.service(ctx, request.Action)
 	case "backup":
 		return b.backup(true)
+	case "backup_config":
+		return b.backupConfig()
 	case "backup_download":
 		return b.backup(false)
 	case "restore_upload":
@@ -167,6 +165,9 @@ func (b Backend) generate(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := b.initializeSettings(settings); err != nil {
+		return nil, err
+	}
 	if err := writeRuntimeConfig(b.Root, generated); err != nil {
 		return nil, err
 	}
@@ -175,64 +176,8 @@ func (b Backend) generate(ctx context.Context) (map[string]any, error) {
 	}
 	return map[string]any{
 		"ok": true, "enabled": true, "instances": len(generated.Config.Instances),
-		"config": "/var/run/rule-bot-client/config.json", "adapters": generated.Adapters,
+		"config": runtimeConfig, "adapters": generated.Adapters,
 	}, nil
-}
-
-func (b Backend) save(ctx context.Context, settings Settings) (response SaveResponse, err error) {
-	existing, err := LoadSettings(b.Root)
-	if err != nil {
-		return response, err
-	}
-	reconcileSensitiveRuleBot(existing.RuleBot, &settings.RuleBot)
-	if err := ValidateSettings(&settings); err != nil {
-		return response, err
-	}
-	paths := affectedPaths(b.Root, existing, settings)
-	snapshots, err := snapshotFiles(paths)
-	if err != nil {
-		return response, err
-	}
-	committed := false
-	defer func() {
-		if committed {
-			return
-		}
-		_ = restoreFiles(snapshots)
-		if existing.Enabled {
-			_, _ = b.generate(context.Background())
-			_ = b.runService("reload")
-		} else {
-			_ = b.runService("stop")
-		}
-	}()
-	if err := b.writeCredentials(existing, &settings); err != nil {
-		return response, err
-	}
-	uciPath := rooted(b.Root, "/etc/config/rule_bot_client")
-	if err := atomicWrite(uciPath, RenderUCI(settingsUCI(settings)), 0o600); err != nil {
-		return response, fmt.Errorf("commit UCI candidate: %w", err)
-	}
-	if settings.Enabled {
-		if _, err := b.generate(ctx); err != nil {
-			return response, fmt.Errorf("candidate generation/check failed: %w", err)
-		}
-		startedAfter := time.Now()
-		if err := b.runService("reload"); err != nil {
-			return response, err
-		}
-		if err := b.confirmHealthy(startedAfter); err != nil {
-			return response, err
-		}
-	} else if err := b.runService("stop"); err != nil {
-		return response, err
-	}
-	if err := removeOrphanCredentials(b.Root, existing, settings); err != nil {
-		return response, err
-	}
-	committed = true
-	settings, _ = LoadSettings(b.Root)
-	return SaveResponse{OK: true, Config: settingsForEditor(settings)}, nil
 }
 
 func settingsForRead(settings Settings) Settings {
@@ -253,7 +198,10 @@ func settingsForEditor(settings Settings) Settings {
 
 func proxyURLForEditor(raw string) (string, bool) {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.User == nil {
+	if err != nil {
+		return "", true
+	}
+	if parsed.User == nil {
 		return raw, false
 	}
 	parsed.User = nil
@@ -272,146 +220,6 @@ func reconcileSensitiveRuleBot(existing RuleBot, submitted *RuleBot) {
 	}
 	submitted.SensitiveRedacted = false
 	submitted.ProxyCredentialsSet = false
-}
-
-func affectedPaths(root string, oldSettings, newSettings Settings) []string {
-	set := map[string]struct{}{
-		rooted(root, "/etc/config/rule_bot_client"):          {},
-		rooted(root, "/var/run/rule-bot-client/config.json"): {},
-		rooted(root, ruleBotTokenPath()):                     {},
-	}
-	for _, settings := range []Settings{oldSettings, newSettings} {
-		for _, source := range settings.Sources {
-			if sourceIDPattern.MatchString(source.ID) {
-				set[rooted(root, sourceSecretPath(source.ID))] = struct{}{}
-				set[rooted(root, sourceCAPath(source.ID))] = struct{}{}
-			}
-		}
-	}
-	paths := make([]string, 0, len(set))
-	for path := range set {
-		paths = append(paths, path)
-	}
-	return paths
-}
-
-func snapshotFiles(paths []string) ([]fileSnapshot, error) {
-	result := make([]fileSnapshot, 0, len(paths))
-	for _, path := range paths {
-		info, err := os.Stat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			result = append(result, fileSnapshot{Path: path})
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("transaction target %s is not a regular file", path)
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, fileSnapshot{Path: path, Exists: true, Mode: info.Mode().Perm(), Data: data})
-	}
-	return result, nil
-}
-
-func restoreFiles(snapshots []fileSnapshot) error {
-	var first error
-	for _, snapshot := range snapshots {
-		if snapshot.Exists {
-			if err := atomicWrite(snapshot.Path, snapshot.Data, snapshot.Mode); err != nil && first == nil {
-				first = err
-			}
-		} else if err := os.Remove(snapshot.Path); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
-			first = err
-		}
-	}
-	return first
-}
-
-func (b Backend) writeCredentials(existing Settings, settings *Settings) error {
-	existingByID := map[string]Source{}
-	for _, source := range existing.Sources {
-		existingByID[source.ID] = source
-	}
-	for index := range settings.Sources {
-		source := &settings.Sources[index]
-		old := existingByID[source.ID]
-		secretPath := rooted(b.Root, sourceSecretPath(source.ID))
-		switch {
-		case source.ClearSecret:
-			if err := removeManagedFile(secretPath); err != nil {
-				return fmt.Errorf("clear source %q secret: %w", source.ID, err)
-			}
-		case source.Secret != "":
-			if err := validateSecret(source.Secret); err != nil {
-				return fmt.Errorf("source %q secret: %w", source.ID, err)
-			}
-			if err := atomicWrite(secretPath, []byte(source.Secret+"\n"), 0o640); err != nil {
-				return err
-			}
-			if err := secureRuntimeReadable(b.Root, sourceSecretPath(source.ID)); err != nil {
-				return err
-			}
-		case source.PreserveSecret || old.SecretSet:
-		default:
-			if err := removeManagedFile(secretPath); err != nil {
-				return fmt.Errorf("remove source %q secret: %w", source.ID, err)
-			}
-		}
-		caPath := rooted(b.Root, sourceCAPath(source.ID))
-		switch {
-		case source.ClearCA:
-			if err := removeManagedFile(caPath); err != nil {
-				return fmt.Errorf("clear source %q CA: %w", source.ID, err)
-			}
-		case strings.TrimSpace(source.CAPEM) != "":
-			if err := atomicWrite(caPath, []byte(strings.TrimSpace(source.CAPEM)+"\n"), 0o640); err != nil {
-				return err
-			}
-			if err := secureRuntimeReadable(b.Root, sourceCAPath(source.ID)); err != nil {
-				return err
-			}
-		case source.PreserveCA || old.CASet:
-		default:
-			if err := removeManagedFile(caPath); err != nil {
-				return fmt.Errorf("remove source %q CA: %w", source.ID, err)
-			}
-		}
-		source.Secret = ""
-		source.CAPEM = ""
-	}
-	tokenPath := rooted(b.Root, ruleBotTokenPath())
-	switch {
-	case settings.RuleBot.ClearToken:
-		if err := removeManagedFile(tokenPath); err != nil {
-			return fmt.Errorf("clear Rule-Bot token: %w", err)
-		}
-	case settings.RuleBot.Token != "":
-		if err := validateSecret(settings.RuleBot.Token); err != nil {
-			return fmt.Errorf("Rule-Bot token: %w", err)
-		}
-		if err := atomicWrite(tokenPath, []byte(settings.RuleBot.Token+"\n"), 0o640); err != nil {
-			return err
-		}
-		if err := secureRuntimeReadable(b.Root, ruleBotTokenPath()); err != nil {
-			return err
-		}
-	case settings.RuleBot.PreserveToken || existing.RuleBot.TokenSet:
-	default:
-		if err := removeManagedFile(tokenPath); err != nil {
-			return fmt.Errorf("remove Rule-Bot token: %w", err)
-		}
-	}
-	settings.RuleBot.Token = ""
-	settings.RuleBot.TokenSet = regularNonempty(tokenPath)
-	if settings.RuleBot.Enabled && !settings.RuleBot.TokenSet {
-		return errors.New("Rule-Bot mode requires a token")
-	}
-	return nil
 }
 
 func validateSecret(value string) error {
@@ -437,35 +245,18 @@ func removeManagedFile(path string) error {
 	return err
 }
 
-func removeOrphanCredentials(root string, oldSettings, newSettings Settings) error {
-	keep := map[string]struct{}{}
-	for _, source := range newSettings.Sources {
-		keep[source.ID] = struct{}{}
-	}
-	for _, source := range oldSettings.Sources {
-		if _, exists := keep[source.ID]; exists || !sourceIDPattern.MatchString(source.ID) {
-			continue
-		}
-		if err := removeManagedFile(rooted(root, sourceSecretPath(source.ID))); err != nil {
-			return fmt.Errorf("remove orphan source %q secret: %w", source.ID, err)
-		}
-		if err := removeManagedFile(rooted(root, sourceCAPath(source.ID))); err != nil {
-			return fmt.Errorf("remove orphan source %q CA: %w", source.ID, err)
-		}
-	}
-	return nil
-}
-
 func (b Backend) checkConfig(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if b.Testing || (b.Root != "" && b.Root != "/") {
 		return nil
 	}
-	command := exec.CommandContext(ctx, "/usr/bin/rule-bot-client", "--config", "/var/run/rule-bot-client/config.json", "--check")
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("rule-bot-client --check: %s", strings.TrimSpace(string(output)))
+	cfg, err := client.LoadConfig(runtimeConfig)
+	if err == nil {
+		err = client.CheckConfig(cfg)
 	}
-	return nil
+	return err
 }
 
 func (b Backend) runService(action string) error {
@@ -479,34 +270,72 @@ func (b Backend) runService(action string) error {
 	}
 	output, err := exec.Command("/etc/init.d/rule-bot-client", action).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("service %s failed: %s", action, strings.TrimSpace(string(output)))
+		return fmt.Errorf("service %s failed: %w %s", action, err, strings.TrimSpace(string(output)))
 	}
 	return nil
+}
+
+func (b Backend) startAndConfirm(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if b.Testing || (b.Root != "" && b.Root != "/") {
+		// Offline roots have no init.d script. Run the same generation step.
+		_, err := b.generate(ctx)
+		return err
+	}
+	startedAfter := time.Now()
+	if err := b.runService("start"); err != nil {
+		return err
+	}
+	return b.confirmHealthy(startedAfter)
 }
 
 func (b Backend) confirmHealthy(startedAfter time.Time) error {
 	if b.Testing || (b.Root != "" && b.Root != "/") {
 		return nil
 	}
+	// init.d generates a new config synchronously at each start. Capture
+	// that generation once so a concurrent restart cannot pass this check.
+	var published struct {
+		Generation string `json:"generation"`
+	}
+	data, err := os.ReadFile(runtimeConfig)
+	if err != nil {
+		return fmt.Errorf("read generated runtime configuration: %w", err)
+	}
+	if err := json.Unmarshal(data, &published); err != nil {
+		return fmt.Errorf("read published generation: %w", err)
+	}
 	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
 		if serviceRunning(b.Root, "rule-bot-client") {
-			data, err := os.ReadFile("/var/run/rule-bot-client/status/status.json")
-			if err == nil && runtimeStatusIsFresh(data, startedAfter, time.Now()) {
+			data, err := readReport(runtimeStatus)
+			if err == nil && runtimeStatusIsFresh(data, startedAfter, time.Now(), published.Generation) {
 				return nil
 			}
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	return errors.New("service did not publish a fresh healthy runtime status; candidate was rolled back")
+	return errors.New("service did not publish a fresh ready status for the published configuration")
 }
 
-func runtimeStatusIsFresh(data []byte, startedAfter, now time.Time) bool {
+func runtimeStatusIsFresh(data []byte, startedAfter, now time.Time, generation string) bool {
 	var status struct {
-		StartedAt time.Time `json:"started_at"`
-		UpdatedAt time.Time `json:"updated_at"`
+		Generation string    `json:"generation"`
+		Ready      *bool     `json:"ready"`
+		StartedAt  time.Time `json:"started_at"`
+		UpdatedAt  time.Time `json:"updated_at"`
 	}
 	if json.Unmarshal(data, &status) != nil || status.StartedAt.IsZero() || status.UpdatedAt.IsZero() {
+		return false
+	}
+	// A rolled-back legacy package publishes neither field. Never accept
+	// a legacy status for a new config, or a shutdown report (ready=false).
+	if status.Generation != generation {
+		return false
+	}
+	if generation == "" && status.Ready != nil || generation != "" && (status.Ready == nil || !*status.Ready) {
 		return false
 	}
 	if status.StartedAt.Before(startedAfter) || status.UpdatedAt.Before(status.StartedAt) {
@@ -516,25 +345,36 @@ func runtimeStatusIsFresh(data []byte, startedAfter, now time.Time) bool {
 	return age >= -2*time.Second && age < 15*time.Second
 }
 
-func (b Backend) status() (ServiceStatus, error) {
+func readReport(path string) ([]byte, error) {
+	f, _, err := openManaged(path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxRPCRequestBytes))
+}
+
+func (b Backend) status(details bool) (ServiceStatus, error) {
 	settings, err := LoadSettings(b.Root)
 	if err != nil {
 		return ServiceStatus{}, err
 	}
 	status := ServiceStatus{
-		Version: 1, GeneratedAt: time.Now().UTC(), Config: settingsForRead(settings),
+		Version: 1, InstalledVersion: client.BuildVersion, GeneratedAt: time.Now().UTC(), Config: settingsForRead(settings),
 		Service: "stopped", Adapters: map[string]AdapterStatus{}, Runtime: map[string]any{},
 		Output: map[string]any{}, RuleBot: map[string]any{"enabled": settings.RuleBot.Enabled}, Storage: map[string]any{"mode": settings.Storage.Mode},
 	}
 	if serviceRunning(b.Root, "rule-bot-client") {
 		status.Service = "running"
 	}
-	discovered, discoverErr := discoverSources(b.Root, settings)
-	status.Adapters = discovered.Adapters
-	if discoverErr != nil {
-		status.DiscoveryError = discoverErr.Error()
+	if details {
+		discovered, discoverErr := discoverSources(b.Root, settings)
+		status.Adapters = discovered.Adapters
+		if discoverErr != nil {
+			status.DiscoveryError = discoverErr.Error()
+		}
 	}
-	if data, readErr := os.ReadFile(rooted(b.Root, "/var/run/rule-bot-client/status/status.json")); readErr == nil {
+	if data, readErr := readReport(rooted(b.Root, runtimeStatus)); readErr == nil {
 		_ = json.Unmarshal(data, &status.Runtime)
 	}
 	dataDir, storageErr := resolveDataDir(b.Root, settings.Storage)
@@ -547,15 +387,18 @@ func (b Backend) status() (ServiceStatus, error) {
 	status.Storage["path"] = dataDir
 	status.Storage["free_bytes"] = availableBytes(rooted(b.Root, dataDir))
 	outputPath := rooted(b.Root, filepath.ToSlash(filepath.Join(dataDir, "domains.txt")))
-	if info, statErr := os.Stat(outputPath); statErr == nil {
+	if info, statErr := os.Lstat(outputPath); statErr == nil && info.Mode().IsRegular() {
 		status.Output["path"] = filepath.ToSlash(filepath.Join(dataDir, "domains.txt"))
 		status.Output["bytes"] = info.Size()
 		status.Output["exists"] = true
 	} else {
 		status.Output["exists"] = false
 	}
+	if !details {
+		return status, nil
+	}
 	statePath := rooted(b.Root, filepath.ToSlash(filepath.Join(dataDir, "rulebot-state.json")))
-	if data, readErr := os.ReadFile(statePath); readErr == nil {
+	if data, readErr := readReport(statePath); readErr == nil {
 		var state map[string]any
 		if json.Unmarshal(data, &state) == nil {
 			status.RuleBot["state"] = state
@@ -572,129 +415,20 @@ func (b Backend) probe(ctx context.Context, id string) (client.ProbeResult, erro
 	if err != nil {
 		return client.ProbeResult{}, err
 	}
-	generated, err := buildRuntimeConfig(b.Root, settings)
-	if err != nil {
-		return client.ProbeResult{}, err
-	}
-	for _, instance := range generated.Config.Instances {
-		if instance.Name == id {
-			if b.Root != "" && b.Root != "/" {
-				return client.ProbeResult{}, errors.New("probe is unavailable in an offline test root")
-			}
-			return client.ProbeController(ctx, instance)
-		}
-	}
-	return client.ProbeResult{}, errors.New("enabled source is not currently discoverable")
-}
-
-func (b Backend) domains(query string, offset, limit int) (map[string]any, error) {
-	if len(query) > 128 || strings.ContainsAny(query, "\r\n\x00") || offset < 0 {
-		return nil, errors.New("invalid domain query")
-	}
-	if limit == 0 {
-		limit = 100
-	}
-	if limit < 1 || limit > 500 {
-		return nil, errors.New("limit must be between 1 and 500")
-	}
-	path, err := b.outputPath()
-	if err != nil {
-		return nil, err
-	}
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]any{"items": []string{}, "offset": offset, "more": false}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	query = strings.ToLower(query)
-	items := make([]string, 0, limit)
-	matched := 0
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 4096), 4096)
-	for scanner.Scan() {
-		value := scanner.Text()
-		if query != "" && !strings.Contains(strings.ToLower(value), query) {
+	for _, source := range settings.Sources {
+		if source.ID != id || !source.Enabled {
 			continue
 		}
-		if matched >= offset && len(items) < limit {
-			items = append(items, value)
+		instance, _, err := discoverSource(b.Root, source)
+		if err != nil {
+			return client.ProbeResult{}, err
 		}
-		matched++
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	return map[string]any{"items": items, "offset": offset, "next_offset": offset + len(items), "more": matched > offset+len(items), "matches": matched}, nil
-}
-
-func (b Backend) exportDomains() (map[string]any, error) {
-	path, err := b.outputPath()
-	if err != nil {
-		return nil, err
-	}
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]any{"filename": "rule-bot-client-domains.txt", "content": ""}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxDomainExportSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxDomainExportSize {
-		return nil, errors.New("domain export exceeds 4 MiB")
-	}
-	return map[string]any{"filename": "rule-bot-client-domains.txt", "content": string(data)}, nil
-}
-
-func (b Backend) outputPath() (string, error) {
-	settings, err := LoadSettings(b.Root)
-	if err != nil {
-		return "", err
-	}
-	dataDir, err := resolveDataDir(b.Root, settings.Storage)
-	if err != nil {
-		return "", err
-	}
-	return rooted(b.Root, filepath.ToSlash(filepath.Join(dataDir, "domains.txt"))), nil
-}
-
-func (b Backend) clear() (map[string]any, error) {
-	settings, err := LoadSettings(b.Root)
-	if err != nil {
-		return nil, err
-	}
-	dataDir, err := resolveDataDir(b.Root, settings.Storage)
-	if err != nil {
-		return nil, err
-	}
-	if err := b.withStoppedCollector(func(staged *stagedFiles, wasRunning bool) error {
-		for _, name := range activeDataNames {
-			if err := staged.take(rooted(b.Root, filepath.ToSlash(filepath.Join(dataDir, name)))); err != nil {
-				return err
-			}
+		if b.Root != "" && b.Root != "/" {
+			return client.ProbeResult{}, errors.New("probe is unavailable in an offline test root")
 		}
-		output := filepath.ToSlash(filepath.Join(dataDir, "domains.txt"))
-		if err := atomicWrite(rooted(b.Root, output), nil, 0o600); err != nil {
-			return err
-		}
-		if err := secureRuntimeWritable(b.Root, output); err != nil {
-			return err
-		}
-		if wasRunning {
-			return b.runService("start")
-		}
-		return nil
-	}); err != nil {
-		return nil, err
+		return client.ProbeController(ctx, *instance)
 	}
-	return map[string]any{"ok": true, "output_and_rulebot_state_cleared": true}, nil
+	return client.ProbeResult{}, errors.New("enabled source is not currently discoverable")
 }
 
 func (b Backend) logs() (map[string]any, error) {
@@ -711,8 +445,38 @@ func (b Backend) logs() (map[string]any, error) {
 	return map[string]any{"lines": string(output)}, nil
 }
 
-func (b Backend) service(action string) (map[string]any, error) {
-	if err := b.runService(action); err != nil {
+func (b Backend) service(ctx context.Context, action string) (map[string]any, error) {
+	unlock, err := b.lockMutation()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	switch action {
+	case "stop":
+		err = b.stopAndWait()
+	case "start", "restart", "reload":
+		settings, loadErr := LoadSettings(b.Root)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if !settings.Enabled {
+			return nil, errors.New("enable collection before starting the service")
+		}
+		if action != "start" || !serviceRunning(b.Root, "rule-bot-client") {
+			if err := b.checkCandidate(settings, nil, settings.Storage); err != nil {
+				return nil, fmt.Errorf("service preflight failed: %w", err)
+			}
+			if action != "start" {
+				if err := b.stopAndWait(); err != nil {
+					return nil, err
+				}
+			}
+			err = b.startAndConfirm(ctx)
+		}
+	default:
+		return nil, errors.New("invalid service action")
+	}
+	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true, "action": action}, nil

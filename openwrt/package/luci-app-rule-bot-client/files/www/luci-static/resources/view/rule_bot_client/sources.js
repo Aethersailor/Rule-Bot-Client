@@ -5,24 +5,8 @@
 'require rule_bot_client.api as api';
 'require rule_bot_client.widgets as w';
 
-async function probe(source) {
-	const close = E('div', { class: 'right' }, E('button', { class: 'btn', click: ui.hideModal }, [ _('Close') ]));
-	ui.showModal(_('Test connection'), [ E('p', { class: 'spinning' }, [ source.name ]) ]);
-	try {
-		const result = await api.probe(source.id);
-		ui.showModal(_('Connected'), [
-			w.row(_('Controller URL'), result.url),
-			w.row(_('Mihomo version'), result.version?.version || '–'),
-			w.row(_('Test duration'), result.latency_ms + ' ms'),
-			api.detailNode(_('Technical details'), JSON.stringify(result, null, 2)), close
-		]);
-	}
-	catch (err) {
-		ui.showModal(_('Test connection'), [ ...api.errorNodes(err), close ]);
-	}
-}
-
 async function editTarget(source, submit) {
+	const trigger = document.activeElement;
 	const manual = source.type === 'manual';
 	const nikki = source.type === 'nikki';
 	const map = new form.JSONMap({ target: { ...source } });
@@ -38,14 +22,14 @@ async function editTarget(source, submit) {
 		o.validate = (sid, value) => /^https?:\/\/[^/?#@\s]+\/?$/i.test(value) || _('Enter a controller address such as http://192.168.1.2:9090.');
 	}
 	if (nikki)
-		w.flag(s, 'prefer_tls', _('Prefer the Nikki TLS controller'));
+		w.flag(s.option(form.Flag, 'prefer_tls', _('Prefer the Nikki TLS controller')));
 
 	o = s.option(form.Value, 'secret', manual ? _('Controller secret') : _('Controller secret override'),
 		manual ? null : _('Leave the override unset to use the automatically discovered secret.'));
 	o.password = true;
 	o.placeholder = source.secret_set ? _('Secret configured; leave empty to preserve') : _('Optional');
 	if (source.secret_set) {
-		o = w.flag(s, 'clear_secret', manual ? _('Clear existing secret') : _('Clear secret override'));
+		o = w.flag(s.option(form.Flag, 'clear_secret', manual ? _('Clear existing secret') : _('Clear secret override')));
 		o.depends('secret', '');
 	}
 
@@ -59,13 +43,13 @@ async function editTarget(source, submit) {
 		if (manual)
 			o.depends('url', /^https:\/\//i);
 		if (source.ca_set) {
-			o = w.flag(s, 'clear_ca', _('Clear existing CA'));
+			o = w.flag(s.option(form.Flag, 'clear_ca', _('Clear existing CA')));
 			o.depends('ca_pem', '');
 			if (manual)
 				o.depends('url', /^http:\/\//i);
 		}
-		o = w.flag(s, 'insecure_skip_verify', _('Skip certificate verification'),
-			_('This disables server identity checks. Use a trusted CA whenever possible.'));
+		o = w.flag(s.option(form.Flag, 'insecure_skip_verify', _('Skip certificate verification'),
+			_('This disables server identity checks. Use a trusted CA whenever possible.')));
 		if (manual)
 			o.depends('url', /^https:\/\//i);
 	}
@@ -94,51 +78,78 @@ async function editTarget(source, submit) {
 				if (target.insecure_skip_verify && (target.ca_pem || (source.ca_set && !target.clear_ca)))
 					throw new Error(_('Choose either a custom CA or skipped verification.'));
 			}
-			submit(target);
 			ui.hideModal();
+			submit(target);
 		}
 		catch (err) {
 			error.replaceChildren(E('p', { class: 'alert-message error' }, [ err.message ]));
 		}
 	};
 
+	const dialog = await map.render();
 	ui.showModal(source.name ? _('Edit target') : _('Add target'), [
-		await map.render(), error,
-		E('div', { class: 'right' }, [
-			E('button', { class: 'btn', click: ui.hideModal }, [ _('Cancel') ]), ' ',
+		dialog, error,
+		E('div', { class: 'right rbc-actions' }, [
+			w.button(_('Cancel'), 'cbi-button-neutral', () => {
+				ui.hideModal();
+				trigger.focus();
+			}),
 			w.button(_('Done'), 'cbi-button-positive', apply)
 		])
-	]);
+	], 'rbc');
+	dialog.querySelector('input:not([type="hidden"])')?.focus();
+}
+
+// Unset optional values are omitted by the backend. An untouched form can
+// return an empty string or false for the same field.
+function changed(source, saved) {
+	return !saved || Object.keys(source).some(key => (source[key] || '') !== (saved[key] || ''));
 }
 
 return view.extend({
-	load: function() { return api.status(); },
+	load: function() { return api.details(); },
 
 	render: function(status) {
 		const writable = L.hasViewPermission();
-		const settings = status.config;
-		const sources = settings.sources.slice();
+		let settings = status.config;
+		let sources = settings.sources.slice();
 		const table = new ui.Table([ _('Enabled'), _('Listening target'), _('Controller URL'), _('Secret'), _('Action') ], {
 			id: 'rule-bot-targets', captionClasses: { 4: 'cbi-section-actions' }, sortable: { 4: false }
 		});
-		const footer = E('div');
-		const page = E('div', { class: 'cbi-map' }, [
-			E('h2', {}, [ _('Listening targets') ]),
-			w.section(_('Mihomo controllers'), [
-				E('div', { class: 'cbi-section-descr' }, [ _('OpenClash and Nikki are detected locally. Add a target for each additional controller.') ]),
-				table.render()
+		const warning = E('div', { role: 'status' });
+		const footer = E('div', { class: 'rbc-toolbar cbi-page-actions' }, [
+			E('span', { role: 'status' }, [ _('Apply changes before testing edited targets.') ]),
+			w.actions([
+				w.button(_('Save and apply'), 'cbi-button-apply important', save),
+				w.button(_('Reset'), 'cbi-button-reset', () => {
+					sources = settings.sources.slice();
+					refresh();
+				})
 			])
 		]);
+		const add = w.button(_('Add target'), 'cbi-button-add', () =>
+			edit({ id: '', name: '', type: 'manual', enabled: true }, sources.length));
+		const page = w.page(_('Listening targets'), [
+			w.section(_('Mihomo controllers'), [
+				E('div', { class: 'rbc-toolbar' }, [
+					E('span', { class: 'rbc-hint' }, [ _('OpenClash and Nikki are detected locally. Add a target for each additional controller.') ]),
+					writable ? add : null
+				]),
+				warning, table.render()
+			]),
+			writable ? footer : null
+		]);
 
-		const edit = (source, index) => editTarget(source, target => {
-			sources[index] = target;
-			refresh();
-		}).catch(api.notifyError);
+		function edit(source, index) {
+			return editTarget(source, target => {
+				sources[index] = target;
+				refresh(index);
+			});
+		}
 
-		function renderRow(source, index) {
+		function renderRow(source, index, pending) {
 			const manual = source.type === 'manual';
 			const adapter = status.adapters?.[source.id];
-			const pending = !settings.sources.includes(source);
 			const enabled = new ui.Checkbox(source.enabled ? '1' : '0', { disabled: !writable }).render();
 			enabled.dataset.value = source.enabled ? '1' : '0';
 			const input = enabled.querySelector('input');
@@ -146,79 +157,87 @@ return view.extend({
 			input.setAttribute('aria-label', _('Enable %s').format(source.name));
 			input.addEventListener('change', () => {
 				sources[index] = { ...source, enabled: input.checked };
-				refresh();
-				table.render().querySelector('[data-target="' + index + '"]').focus();
+				refresh(index);
 			});
 
 			let address = '–';
 			if (manual)
 				address = source.url;
 			else if (source.enabled)
-				address = adapter?.url || (adapter?.error ? api.detailNode(_('Unavailable'), adapter.error) : _('Waiting'));
+				address = adapter?.url || (adapter?.error ? api.detailNode(_('Unavailable'), adapter.error) : _('Automatic'));
 
 			const hasSecret = source.secret || (source.secret_set && !source.clear_secret);
 			const secret = manual
 				? (hasSecret ? _('Configured') : _('Not configured'))
 				: (hasSecret ? _('Override') : _('Automatic'));
 
-			const test = w.button(_('Test connection'), 'cbi-button-action', () => probe(source));
+			const test = w.button(_('Test connection'), 'cbi-button-action', () => w.probe(source));
+			test.setAttribute('aria-label', _('Test connection to %s').format(source.name));
 			test.disabled = !source.enabled || pending;
-			const actions = E('div', {}, [ test ]);
+			const actions = w.actions([ test ]);
 			if (writable) {
-				actions.append(' ', w.button(_('Edit'), 'cbi-button-edit', () => edit(source, index)));
+				actions.append(w.button(_('Edit'), 'cbi-button-edit', () => edit(source, index)));
 				if (manual)
-					actions.append(' ', w.button(_('Delete'), 'cbi-button-negative', () => {
+					actions.append(w.button(_('Delete'), 'cbi-button-neutral rbc-delete', () => {
 						w.confirmAction(_('Delete target'), _('Delete %s? Collected domains and delivery progress will be kept.').format(source.name), () => {
 							sources.splice(index, 1);
-							refresh();
+							refresh(index);
 						});
 					}));
 			}
-			const name = E('span', { style: 'overflow-wrap: anywhere' }, [ source.name ]);
+			const name = E('strong', {}, [ source.name ]);
 			if (pending)
-				name.appendChild(E('small', {}, [ ' ', _('(unsaved)') ]));
-			return [ enabled, name, E('div', { style: 'overflow-wrap: anywhere' }, [ address ]), secret, actions ];
+				name.appendChild(E('small', { class: 'rbc-meta' }, [ ' ', _('(unsaved)') ]));
+			return [ enabled, name, E('div', {}, [ address ]), secret, actions ];
 		}
 
-		const save = async () => {
+		async function save() {
+			if (settings.enabled && !sources.some(source => source.enabled))
+				throw new Error(_('Enable at least one target or stop collection on the Overview page first.'));
+			page.inert = true;
 			try {
-				if (settings.enabled && !sources.some(source => source.enabled))
-					throw new Error(_('Enable at least one target or stop collection on the Overview page first.'));
-				page.inert = true;
-				await api.save({ ...settings, sources: sources });
-				location.reload();
+				const result = await api.save({ ...settings, sources });
+				w.saved(result);
+				try {
+					status = await api.details();
+				}
+				catch (err) {
+					status = { config: result.config, refresh_error: err.detail || err.message };
+				}
+				settings = status.config;
+				sources = settings.sources.slice();
+				showDiscovery();
+				refresh();
 			}
-			catch (err) {
+			finally {
 				page.inert = false;
-				api.notifyError(err);
-			}
-		};
-
-		function refresh() {
-			table.update(sources.map(renderRow));
-			if (!writable)
-				return;
-			const dirty = sources.length !== settings.sources.length || sources.some((s, i) => s !== settings.sources[i]);
-			footer.replaceChildren();
-			if (dirty) {
-				footer.append(
-					E('p', { role: 'status' }, [ _('Apply changes before testing edited targets.') ]),
-					E('div', { class: 'cbi-page-actions' }, [
-						w.button(_('Save and apply'), 'cbi-button-apply important', save), ' ',
-						w.button(_('Reset'), 'cbi-button-reset', () => {
-							sources.splice(0, sources.length, ...settings.sources);
-							refresh();
-						})
-					])
-				);
 			}
 		}
 
-		if (writable) {
-			page.querySelector('.cbi-section-node').appendChild(E('div', { class: 'cbi-section-create' },
-				w.button(_('Add target'), 'cbi-button-add', () => edit({ id: '', name: '', type: 'manual', enabled: true }, sources.length))));
-			page.appendChild(footer);
+		function showDiscovery() {
+			warning.replaceChildren();
+			if (status.discovery_error || status.refresh_error)
+				warning.appendChild(E('div', { class: 'alert-message warning' }, [
+					status.refresh_error ? _('Settings saved. Could not refresh controller details.')
+						: _('Unable to detect all controllers. Check the enabled targets and their addresses.'),
+					api.detailNode(_('Technical details'), status.refresh_error || status.discovery_error)
+				]));
 		}
+
+		function refresh(focus) {
+			const saved = new Map(settings.sources.map(s => [ s.id, s ]));
+			let dirty = sources.length !== saved.size;
+			table.update(sources.map((s, i) => {
+				const pending = changed(s, saved.get(s.id));
+				dirty = dirty || pending;
+				return renderRow(s, i, pending);
+			}));
+			footer.hidden = !dirty;
+			if (focus != null)
+				(table.render().querySelector('[data-target="' + focus + '"]') || add).focus();
+		}
+
+		showDiscovery();
 		refresh();
 		return page;
 	},

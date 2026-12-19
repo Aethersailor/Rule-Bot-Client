@@ -11,7 +11,7 @@ return view.extend({
 	},
 
 	render: async function(settings) {
-		const container = E('div');
+		const container = E('div', { class: 'rbc' });
 		await this.renderForm(container, settings);
 		return container;
 	},
@@ -25,36 +25,9 @@ return view.extend({
 		}, _('Collection and Rule-Bot'));
 		map.readonly = !L.hasViewPermission();
 
-		const collection = map.section(form.NamedSection, 'collection', 'collection', _('Local collection'));
-		let o = collection.option(form.ListValue, 'domain_mode', _('Domain mode'),
-			_('For example, save example.co.uk instead of mail.example.co.uk to limit the detail stored locally.'));
-		o.value('registrable_domain', _('Registrable domain'));
-		o.value('hostname', _('Full hostname'));
-
-		w.flag(collection, 'include_failed_connections', _('Include failed connections'),
-			_('Collect domains from failed connections that matched the final MATCH rule.'));
-		o = w.flag(collection, 'include_single_label_hosts', _('Include single-label hosts'),
-			_('Also collect names without a dot, such as printer.'));
-		o.depends('domain_mode', 'hostname');
-		o = collection.option(form.Value, 'flush_interval', _('Flush interval'),
-			_('Write collected domains to disk every 100ms to 10m. The default is 5s.'));
-		o.rmempty = false;
-		o.placeholder = '5s';
-
-		const storage = map.section(form.NamedSection, 'storage', 'storage', _('Storage'));
-		o = storage.option(form.ListValue, 'mode', _('Storage mode'),
-			_('Changing storage does not move existing data. Temporary data is lost on reboot.'));
-		o.value('persistent', _('Persistent storage') + ' (/etc)');
-		o.value('temporary', _('Temporary storage') + ' (/tmp)');
-		o.value('external', _('External mount'));
-		o = storage.option(form.Value, 'external_path', _('External data directory'),
-			_('Use a mounted directory under /mnt. There is no fallback to internal storage.'));
-		o.placeholder = '/mnt/usb/rule-bot-client';
-		o.depends('mode', 'external');
-		o.rmempty = false;
-
-		const delivery = map.section(form.NamedSection, 'delivery', 'delivery', 'Rule-Bot');
-		o = delivery.option(form.ListValue, 'work_mode', _('Work mode'));
+		const delivery = map.section(form.NamedSection, 'delivery', 'delivery', _('Collection destination'));
+		let o = delivery.option(form.ListValue, 'work_mode', _('Work mode'));
+		o.widget = 'radio';
 		o.value('local', _('Local collection only'));
 		o.value('rulebot', _('Local collection and Rule-Bot'));
 		if (map.readonly) {
@@ -75,8 +48,8 @@ return view.extend({
 			o.depends('work_mode', 'rulebot');
 
 			if (bot.token_set) {
-				o = w.flag(delivery, 'clear_token', _('Clear existing token'),
-					_('Leave this unchecked to keep the token for later use.'));
+				o = w.flag(delivery.option(form.Flag, 'clear_token', _('Clear existing token'),
+					_('Leave this unchecked to keep the token for later use.')));
 				o.depends('work_mode', 'local');
 			}
 			o = delivery.option(form.Value, 'proxy_url', _('Outbound proxy URL'), bot.proxy_credentials_set
@@ -85,15 +58,50 @@ return view.extend({
 			o.placeholder = 'http://127.0.0.1:7890';
 			o.depends('work_mode', 'rulebot');
 			if (bot.proxy_credentials_set) {
-				o = w.flag(delivery, 'clear_proxy_credentials', _('Remove saved proxy credentials'));
+				o = w.flag(delivery.option(form.Flag, 'clear_proxy_credentials', _('Remove saved proxy credentials')));
 				o.depends({ work_mode: 'rulebot', proxy_url: bot.proxy_url });
 			}
 		}
-		o = w.flag(delivery, 'send_existing', _('Send existing domains'),
-			_('Only applies before the first delivery. When re-enabled, delivery resumes from the saved position.'));
+		o = w.flag(delivery.option(form.Flag, 'send_existing', _('Send existing domains'),
+			_('Only applies before the first delivery. When re-enabled, delivery resumes from the saved position.')));
 		o.depends('work_mode', 'rulebot');
 
+		const collection = map.section(form.NamedSection, 'collection', 'collection', _('Local collection'));
+		o = collection.option(form.ListValue, 'domain_mode', _('Domain mode'),
+			_('For example, save example.co.uk instead of mail.example.co.uk to limit the detail stored locally.'));
+		o.value('registrable_domain', _('Registrable domain'));
+		o.value('hostname', _('Full hostname'));
+
+		w.flag(collection.option(form.Flag, 'include_failed_connections', _('Include failed connections'),
+			_('Collect domains from failed connections that matched the final MATCH rule.')));
+		o = w.flag(collection.option(form.Flag, 'include_single_label_hosts', _('Include single-label hosts'),
+			_('Also collect names without a dot, such as printer.')));
+		o.depends('domain_mode', 'hostname');
+		o = collection.option(form.Value, 'flush_interval', _('Flush interval'),
+			_('Write collected domains to disk every 100ms to 10m. The default is 5s.'));
+		o.rmempty = false;
+		o.placeholder = '5s';
+
+		const storage = map.section(form.NamedSection, 'storage', 'storage', _('Storage'));
+		o = storage.option(form.ListValue, 'mode', _('Storage mode'),
+			_('Changing storage does not move existing data. Temporary data is lost on reboot.'));
+		o.value('persistent', _('Persistent storage') + ' (/etc)');
+		o.value('temporary', _('Temporary storage') + ' (/tmp)');
+		o.value('external', _('External mount'));
+		o = storage.option(form.Value, 'external_path', _('External data directory'),
+			_('Use a dedicated subdirectory on a mounted drive under /mnt. If the drive is unavailable, collection stops.'));
+		o.placeholder = '/mnt/usb/rule-bot-client';
+		o.depends('mode', 'external');
+		o.rmempty = false;
+
 		const node = await map.render();
+		const advanced = E('details', { class: 'rbc-advanced' }, [
+			E('summary', {}, [ _('Connection filters and flush interval') ])
+		]);
+		const collectionNode = node.querySelector('[data-section-id="collection"]');
+		collectionNode.appendChild(advanced);
+		for (const field of collectionNode.querySelectorAll('.cbi-value:not([data-name="domain_mode"])'))
+			advanced.appendChild(field);
 		dom.content(container, node);
 		if (map.readonly)
 			return;
@@ -130,17 +138,19 @@ return view.extend({
 					work_mode: send.work_mode,
 					rule_bot: ruleBot
 				});
+				w.saved(result);
 				await this.renderForm(container, result.config);
-				w.notice(_('Settings applied'));
 			}
 			catch (err) {
 				node.inert = false;
+				if (advanced.querySelector('.cbi-input-invalid'))
+					advanced.open = true;
 				api.notifyError(err);
 			}
 		};
 
-		node.appendChild(E('div', { class: 'cbi-page-actions' }, [
-			w.button(_('Save and apply'), 'cbi-button-apply important', save), ' ',
+		node.appendChild(E('div', { class: 'cbi-page-actions rbc-actions' }, [
+			w.button(_('Save and apply'), 'cbi-button-apply important', save),
 			w.button(_('Reset'), 'cbi-button-reset', () => this.renderForm(container, settings))
 		]));
 	},

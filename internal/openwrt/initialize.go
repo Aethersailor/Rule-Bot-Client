@@ -5,11 +5,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
-// initialize creates and secures only Rule-Bot Client's native OpenWrt
-// configuration and runtime paths. The new product intentionally does not
-// discover or import configuration from any earlier product identity.
+const (
+	collectorID   = 65534 // procd user nobody, group nogroup
+	runtimeBase   = "/var/run/rule-bot-client"
+	runtimeConfig = runtimeBase + "/config.json"
+	runtimeStatus = runtimeBase + "/status/status.json"
+	excludePath   = "/etc/rule-bot-client/exclude.list"
+)
+
 func (b Backend) initialize() (map[string]any, error) {
 	settings, err := b.loadValidatedSettings()
 	if err != nil {
@@ -30,47 +36,34 @@ func (b Backend) loadValidatedSettings() (Settings, error) {
 }
 
 func (b Backend) initializeSettings(settings Settings) (map[string]any, error) {
-	for _, directory := range []string{
-		"/etc/config", "/etc/rule-bot-client", "/etc/rule-bot-client/credentials", "/etc/rule-bot-client/certs", "/etc/rule-bot-client/data", "/var/run/rule-bot-client", "/var/run/rule-bot-client/status", "/var/run/rule-bot-client/rpc",
+	if err := prepareDirectories(b.Root, settings.Storage); err != nil {
+		return nil, err
+	}
+	// Do not normalize an existing UCI file on every boot. It may contain
+	// user comments and options added by other package versions.
+	for _, file := range []struct {
+		path  string
+		mode  os.FileMode
+		group int
+	}{
+		{settingsPath, 0o600, 0},
+		{excludePath, 0o640, collectorID},
 	} {
-		mode := os.FileMode(0o750)
-		if directory == "/etc/config" || directory == "/etc/rule-bot-client" {
-			mode = 0o755
-		} else if directory == "/var/run/rule-bot-client/rpc" {
-			mode = 0o700
-		}
-		if err := os.MkdirAll(rooted(b.Root, directory), mode); err != nil {
+		path := rooted(b.Root, file.path)
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			var data []byte
+			if file.path == settingsPath {
+				data = RenderUCI(settingsUCI(settings))
+			}
+			if err := atomicWrite(path, data, file.mode); err != nil {
+				return nil, err
+			}
+		} else if err != nil {
 			return nil, err
 		}
-		if err := os.Chmod(rooted(b.Root, directory), mode); err != nil {
+		if err := securePath(b.Root, file.path, false, 0, file.group, file.mode); err != nil {
 			return nil, err
 		}
-	}
-	if err := secureCredentialDirectories(b.Root); err != nil {
-		return nil, err
-	}
-	if err := secureRuntimeDirectories(b.Root); err != nil {
-		return nil, err
-	}
-
-	if err := secureRuntimeData(b.Root, settings.Storage); err != nil {
-		return nil, fmt.Errorf("secure runtime data: %w", err)
-	}
-	uciPath := rooted(b.Root, "/etc/config/rule_bot_client")
-	if err := atomicWrite(uciPath, RenderUCI(settingsUCI(settings)), 0o600); err != nil {
-		return nil, err
-	}
-
-	excludePath := rooted(b.Root, "/etc/rule-bot-client/exclude.list")
-	if _, err := os.Stat(excludePath); errors.Is(err, os.ErrNotExist) {
-		if err := atomicWrite(excludePath, nil, 0o640); err != nil {
-			return nil, err
-		}
-	} else if err != nil {
-		return nil, err
-	}
-	if err := secureRuntimeReadable(b.Root, "/etc/rule-bot-client/exclude.list"); err != nil {
-		return nil, err
 	}
 	if err := secureCredentialFiles(b.Root); err != nil {
 		return nil, err
@@ -78,40 +71,136 @@ func (b Backend) initializeSettings(settings Settings) (map[string]any, error) {
 	return map[string]any{"ok": true, "schema_version": SchemaVersion}, nil
 }
 
-func secureCredentialDirectories(root string) error {
-	for _, logical := range []string{"/etc/rule-bot-client/credentials", "/etc/rule-bot-client/certs"} {
-		path := rooted(root, logical)
-		if err := os.Chmod(path, 0o750); err != nil {
+// OpenWrt may link /var to /tmp. Below /var/run and in managed storage,
+// never follow a symlink to create directories or change file ownership.
+func checkDirectory(root, logical string) error {
+	base := "/"
+	if strings.HasPrefix(logical, "/var/run/") {
+		base = "/var/run/"
+	}
+	for _, part := range strings.Split(strings.TrimPrefix(logical, base), "/") {
+		base = filepath.ToSlash(filepath.Join(base, part))
+		info, err := os.Lstat(rooted(root, base))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		if root == "" || root == "/" {
-			if err := os.Chown(path, 0, 65534); err != nil {
-				return err
-			}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a real directory", base)
 		}
 	}
 	return nil
 }
 
-func secureRuntimeDirectories(root string) error {
-	for _, item := range []struct {
-		logical string
-		owner   int
-		group   int
-		mode    os.FileMode
-	}{
-		{"/var/run/rule-bot-client", 0, 65534, 0o750},
-		{"/var/run/rule-bot-client/status", 65534, 65534, 0o750},
-		{"/var/run/rule-bot-client/rpc", 0, 0, 0o700},
-	} {
-		path := rooted(root, item.logical)
-		if err := os.Chmod(path, item.mode); err != nil {
+// Use the verified descriptor for reads and metadata changes. Files under
+// collector-writable directories may be replaced between lookups.
+func openManaged(path string, directory bool) (*os.File, os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if directory && !info.IsDir() || !directory && !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("unexpected file type at %s", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	current, err := f.Stat()
+	if err != nil || !os.SameFile(info, current) {
+		f.Close()
+		return nil, nil, fmt.Errorf("managed path %s changed during access", path)
+	}
+	return f, current, nil
+}
+
+func securePath(root, logical string, directory bool, owner, group int, mode os.FileMode) error {
+	f, current, err := openManaged(rooted(root, logical), directory)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := ensureOwnership(f, current, root, owner, group); err != nil {
+		return fmt.Errorf("set ownership of %s: %w", logical, err)
+	}
+	if current.Mode().Perm() != mode {
+		return f.Chmod(mode)
+	}
+	return nil
+}
+
+func managedDirectory(root, logical string, owner, group int, mode os.FileMode) error {
+	if err := checkDirectory(root, logical); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(rooted(root, logical), mode); err != nil {
+		return err
+	}
+	return securePath(root, logical, true, owner, group, mode)
+}
+
+func ensureRuntimeBase(root string) error {
+	return managedDirectory(root, runtimeBase, 0, collectorID, 0o750)
+}
+
+func prepareDirectories(root string, storage Storage) error {
+	dataDir, err := resolveDataDir(root, storage)
+	if err != nil {
+		return err
+	}
+	if err := checkDirectory(root, "/etc/config"); err != nil {
+		return err
+	}
+	// /etc/config is shared with the system and other packages.
+	if err := os.MkdirAll(rooted(root, "/etc/config"), 0o755); err != nil {
+		return err
+	}
+	if err := ensureRuntimeBase(root); err != nil {
+		return err
+	}
+	if storage.Mode == StorageTemporary {
+		// MkdirAll alone would leave a root:root 0750 parent that nobody
+		// cannot traverse even if it owns the data and cache directories.
+		if err := managedDirectory(root, "/tmp/rule-bot-client", 0, collectorID, 0o750); err != nil {
 			return err
 		}
-		if root == "" || root == "/" {
-			if err := os.Chown(path, item.owner, item.group); err != nil {
-				return err
-			}
+	}
+	dedicated := true
+	if storage.Mode == StorageExternal {
+		dedicated, err = externalDirectory(root, dataDir)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(rooted(root, dataDir)), 0o755); err != nil {
+			return err
+		}
+	}
+	for _, dir := range []struct {
+		path         string
+		owner, group int
+		mode         os.FileMode
+	}{
+		{"/etc/rule-bot-client", 0, 0, 0o755},
+		{"/etc/rule-bot-client/credentials", 0, collectorID, 0o750},
+		{"/etc/rule-bot-client/certs", 0, collectorID, 0o750},
+		{runtimeBase + "/status", collectorID, collectorID, 0o750},
+		{runtimeBase + "/rpc", 0, 0, 0o700},
+		{dataDir, collectorID, collectorID, 0o750},
+		{runtimeCacheDir(storage, dataDir), collectorID, collectorID, 0o750},
+	} {
+		if dir.path == dataDir && !dedicated {
+			continue
+		}
+		if err := managedDirectory(root, dir.path, dir.owner, dir.group, dir.mode); err != nil {
+			return err
+		}
+	}
+	for _, name := range activeDataNames {
+		logical := filepath.ToSlash(filepath.Join(dataDir, name))
+		if err := secureRuntimeWritable(root, logical); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
 	}
 	return nil
@@ -127,9 +216,6 @@ func secureCredentialFiles(root string) error {
 			if isRollbackDir(entry) {
 				continue
 			}
-			if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
-				return fmt.Errorf("credential path %s contains a non-regular entry", logical)
-			}
 			if err := secureRuntimeReadable(root, filepath.ToSlash(filepath.Join(logical, entry.Name()))); err != nil {
 				return err
 			}
@@ -139,79 +225,9 @@ func secureCredentialFiles(root string) error {
 }
 
 func secureRuntimeReadable(root, logical string) error {
-	path := rooted(root, logical)
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("runtime credential %s is not a regular file", logical)
-	}
-	if err := os.Chmod(path, 0o640); err != nil {
-		return err
-	}
-	if root == "" || root == "/" {
-		if err := os.Chown(path, 0, 65534); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func secureRuntimeData(root string, storage Storage) error {
-	dataDir, err := resolveDataDir(root, storage)
-	if err != nil {
-		return err
-	}
-	path := rooted(root, dataDir)
-	if err := os.MkdirAll(path, 0o750); err != nil {
-		return err
-	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("runtime data path %s is not a directory", dataDir)
-	}
-	if err := os.Chmod(path, 0o750); err != nil {
-		return err
-	}
-	if root == "" || root == "/" {
-		if err := os.Chown(path, 65534, 65534); err != nil {
-			return err
-		}
-	}
-	for _, name := range activeDataNames {
-		logical := filepath.ToSlash(filepath.Join(dataDir, name))
-		if _, err := os.Lstat(rooted(root, logical)); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		if err := secureRuntimeWritable(root, logical); err != nil {
-			return err
-		}
-	}
-	return nil
+	return securePath(root, logical, false, 0, collectorID, 0o640)
 }
 
 func secureRuntimeWritable(root, logical string) error {
-	path := rooted(root, logical)
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("runtime data %s is not a regular file", logical)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return err
-	}
-	if root == "" || root == "/" {
-		if err := os.Chown(path, 65534, 65534); err != nil {
-			return err
-		}
-	}
-	return nil
+	return securePath(root, logical, false, collectorID, collectorID, 0o600)
 }

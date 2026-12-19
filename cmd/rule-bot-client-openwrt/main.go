@@ -23,6 +23,9 @@ func main() {
 }
 
 func run() int {
+	if filepath.Base(os.Args[0]) == "rule-bot-client" {
+		return runCollector()
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println("rule-bot-client-openwrt " + client.VersionString())
 		return 0
@@ -43,7 +46,15 @@ func run() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	result, err := (openwrt.Backend{Root: root, Testing: testing}).Dispatch(ctx, os.Args[1], payload)
+	backend := openwrt.Backend{Root: root, Testing: testing}
+	if os.Args[1] == "export_stream" && len(os.Args) == 2 {
+		if err := backend.ExportDomainsTo(os.Stdout); err != nil {
+			writeResult(nil, err)
+			return 1
+		}
+		return 0
+	}
+	result, err := backend.Dispatch(ctx, os.Args[1], payload)
 	writeResult(result, err)
 	if err != nil {
 		return 1
@@ -100,7 +111,7 @@ func writeResult(result any, err error) {
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetEscapeHTML(true)
 	if err != nil {
-		_ = encoder.Encode(map[string]any{"ok": false, "error_code": "backend_request_failed", "error": err.Error()})
+		_ = encoder.Encode(map[string]any{"ok": false, "error_code": openwrt.ErrorCode(err), "error": err.Error()})
 		return
 	}
 	if result == nil {

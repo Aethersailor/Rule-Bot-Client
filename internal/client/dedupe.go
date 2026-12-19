@@ -10,11 +10,7 @@ import (
 	"path/filepath"
 )
 
-const (
-	maxInMemoryFingerprints = 64 * 1024
-	fingerprintSlotSize     = int64(17)
-	initialFingerprintSlots = int64(2 * maxInMemoryFingerprints)
-)
+const maxInMemoryFingerprints = 64 * 1024
 
 type fingerprint [16]byte
 
@@ -25,11 +21,9 @@ type fingerprintSet struct {
 }
 
 type diskFingerprintTable struct {
-	file     *os.File
-	path     string
-	base     int64
-	capacity int64
-	count    int
+	file  *os.File
+	pages int64
+	count int
 }
 
 func newFingerprintSet(cachePath string) *fingerprintSet {
@@ -74,159 +68,175 @@ func (s *fingerprintSet) addKey(key fingerprint) (bool, error) {
 	return s.table.add(key)
 }
 
+// Each page stores dense 17-byte slots (presence byte plus fingerprint).
+// The last byte signals that a previous split may have left keys farther
+// along the probe sequence. The file is a disposable cache, never a journal.
+const (
+	fingerprintSlotSize = 17
+	fingerprintPageSize = 4096
+	slotsPerPage        = (fingerprintPageSize - 1) / fingerprintSlotSize
+	initialPages        = 512
+)
+
+type fingerprintPage [fingerprintPageSize]byte
+
+func (key fingerprint) hash() int64 {
+	return int64(binary.LittleEndian.Uint64(key[:8]))
+}
+
 func (s *fingerprintSet) spill() error {
-	table, err := createDiskFingerprintTable(s.cachePath)
+	if err := os.MkdirAll(filepath.Dir(s.cachePath), 0o750); err != nil {
+		return fmt.Errorf("create deduplication cache directory: %w", err)
+	}
+	file, err := os.OpenFile(s.cachePath, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("create deduplication cache: %w", err)
 	}
-	for key := range s.entries {
-		if err := table.insertNew(key); err != nil {
-			_ = table.closeAndRemove()
-			return fmt.Errorf("populate deduplication cache: %w", err)
-		}
+	table := &diskFingerprintTable{file: file, pages: initialPages}
+	if err := table.populate(s.entries); err != nil {
+		_ = table.closeAndRemove()
+		return fmt.Errorf("populate deduplication cache: %w", err)
 	}
 	s.table = table
 	s.entries = nil
 	return nil
 }
 
-func createDiskFingerprintTable(path string) (*diskFingerprintTable, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return nil, err
+// Partition the in-memory keys in two passes using just one packed copy
+// (1 MiB at the spill threshold). Write each page once in file order.
+func (t *diskFingerprintTable) populate(entries map[fingerprint]struct{}) error {
+	if err := ensureStorageReserve(t.file.Name(), initialPages*fingerprintPageSize); err != nil {
+		return err
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
+	var offsets [initialPages + 1]int
+	for key := range entries {
+		offsets[key.hash()&(initialPages-1)]++
 	}
-	fail := func(failure error) (*diskFingerprintTable, error) {
-		_ = file.Close()
-		_ = os.Remove(path)
-		return nil, failure
+	for page := 1; page <= initialPages; page++ {
+		offsets[page] += offsets[page-1]
 	}
-	size := initialFingerprintSlots * fingerprintSlotSize
-	if err := ensureStorageReserve(path, size); err != nil {
-		return fail(err)
+	keys := make([]fingerprint, len(entries))
+	for key := range entries {
+		page := key.hash() & (initialPages - 1)
+		offsets[page]--
+		keys[offsets[page]] = key
 	}
-	if err := file.Truncate(size); err != nil {
-		return fail(err)
+	for i := range initialPages {
+		var page fingerprintPage
+		group := keys[offsets[i]:offsets[i+1]]
+		for slot, key := range group[:min(len(group), slotsPerPage)] {
+			page.put(slot, key)
+			t.count++
+		}
+		if _, err := t.file.Write(page[:]); err != nil {
+			return err
+		}
 	}
-	return &diskFingerprintTable{file: file, path: path, capacity: initialFingerprintSlots}, nil
+	// An uneven distribution can fill a page before its neighbors.
+	for i := range initialPages {
+		for slot := offsets[i] + slotsPerPage; slot < offsets[i+1]; slot++ {
+			if _, err := t.add(keys[slot]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
-func fingerprintTableBytes(capacity int64) (int64, error) {
-	if capacity <= 0 || capacity > math.MaxInt64/fingerprintSlotSize {
-		return 0, errors.New("deduplication cache is too large")
+func (p *fingerprintPage) put(slot int, key fingerprint) {
+	i := slot * fingerprintSlotSize
+	p[i] = 1
+	copy(p[i+1:i+fingerprintSlotSize], key[:])
+}
+
+func (t *diskFingerprintTable) lookup(key fingerprint) (bool, int64, error) {
+	free := int64(-1)
+	var page fingerprintPage
+	for probe := int64(0); probe < t.pages; probe++ {
+		index := (key.hash() ^ probe) & (t.pages - 1)
+		base := index * fingerprintPageSize
+		if _, err := t.file.ReadAt(page[:], base); err != nil {
+			return false, 0, fmt.Errorf("read deduplication cache: %w", err)
+		}
+		for i := 0; i < slotsPerPage*fingerprintSlotSize; i += fingerprintSlotSize {
+			if page[i] == 0 {
+				if free < 0 {
+					free = base + int64(i)
+				}
+				if page[fingerprintPageSize-1] == 0 {
+					return false, free, nil
+				}
+				break
+			}
+			if fingerprint(page[i+1:i+fingerprintSlotSize]) == key {
+				return true, 0, nil
+			}
+		}
 	}
-	return capacity * fingerprintSlotSize, nil
+	if free >= 0 {
+		return false, free, nil
+	}
+	return false, 0, errors.New("deduplication cache is full")
 }
 
 func (t *diskFingerprintTable) add(key fingerprint) (bool, error) {
-	found, slot, err := t.lookup(key)
+	found, offset, err := t.lookup(key)
 	if err != nil || found {
 		return false, err
 	}
-	if int64(t.count+1)*10 > t.capacity*7 {
+	if int64(t.count+1)*4 > t.pages*slotsPerPage*3 {
 		if err := t.grow(); err != nil {
 			return false, err
 		}
-		found, slot, err = t.lookup(key)
-		if err != nil || found {
-			return false, err
-		}
+		return t.add(key)
 	}
-	if err := t.writeSlot(slot, key); err != nil {
-		return false, err
+	var slot [fingerprintSlotSize]byte
+	slot[0] = 1
+	copy(slot[1:], key[:])
+	if _, err := t.file.WriteAt(slot[:], offset); err != nil {
+		return false, fmt.Errorf("write deduplication cache: %w", err)
 	}
 	t.count++
 	return true, nil
 }
 
-func (t *diskFingerprintTable) insertNew(key fingerprint) error {
-	found, slot, err := t.lookup(key)
-	if err != nil {
-		return err
-	}
-	if found {
-		return nil
-	}
-	if err := t.writeSlot(slot, key); err != nil {
-		return err
-	}
-	t.count++
-	return nil
-}
-
-func (t *diskFingerprintTable) lookup(key fingerprint) (bool, int64, error) {
-	start := int64(binary.LittleEndian.Uint64(key[:8]) & uint64(t.capacity-1))
-	var slotData [fingerprintSlotSize]byte
-	for probe := int64(0); probe < t.capacity; probe++ {
-		slot := (start + probe) & (t.capacity - 1)
-		if _, err := t.file.ReadAt(slotData[:], t.base+slot*fingerprintSlotSize); err != nil {
-			return false, 0, fmt.Errorf("read deduplication cache: %w", err)
-		}
-		if slotData[0] == 0 {
-			return false, slot, nil
-		}
-		var stored fingerprint
-		copy(stored[:], slotData[1:])
-		if stored == key {
-			return true, slot, nil
-		}
-	}
-	return false, 0, errors.New("deduplication cache is full")
-}
-
-func (t *diskFingerprintTable) writeSlot(slot int64, key fingerprint) error {
-	var data [fingerprintSlotSize]byte
-	data[0] = 1
-	copy(data[1:], key[:])
-	if _, err := t.file.WriteAt(data[:], t.base+slot*fingerprintSlotSize); err != nil {
-		return fmt.Errorf("write deduplication cache: %w", err)
-	}
-	return nil
-}
-
+// Doubling exposes one more hash bit. XOR probing keeps all earlier probes
+// in the same half as their key, so a page can be split independently in
+// place. Retain probe continuity even when a formerly full page gains space.
 func (t *diskFingerprintTable) grow() error {
-	if t.capacity > math.MaxInt64/2 {
+	if t.pages > math.MaxInt64/(2*fingerprintPageSize) {
 		return errors.New("deduplication cache is too large")
 	}
-	newCapacity := t.capacity * 2
-	additional, err := fingerprintTableBytes(newCapacity)
-	if err != nil {
+	if err := ensureStorageReserve(t.file.Name(), t.pages*fingerprintPageSize); err != nil {
 		return err
 	}
-	info, err := t.file.Stat()
-	if err != nil {
-		return fmt.Errorf("stat deduplication cache: %w", err)
-	}
-	if info.Size() > math.MaxInt64-additional {
-		return errors.New("deduplication cache is too large")
-	}
-	if err := ensureStorageReserve(t.path, additional); err != nil {
-		return err
-	}
-	newBase := info.Size()
-	if err := t.file.Truncate(newBase + additional); err != nil {
-		return fmt.Errorf("grow deduplication cache: %w", err)
-	}
-	next := diskFingerprintTable{file: t.file, path: t.path, base: newBase, capacity: newCapacity}
-	var slotData [fingerprintSlotSize]byte
-	for slot := int64(0); slot < t.capacity; slot++ {
-		if _, err := t.file.ReadAt(slotData[:], t.base+slot*fingerprintSlotSize); err != nil {
-			return fmt.Errorf("rehash deduplication cache: %w", err)
+	var old fingerprintPage
+	for index := range t.pages {
+		if _, err := t.file.ReadAt(old[:], index*fingerprintPageSize); err != nil {
+			return fmt.Errorf("read deduplication cache for growth: %w", err)
 		}
-		if slotData[0] == 0 {
-			continue
+		var split [2]fingerprintPage
+		var counts [2]int
+		for i := 0; i < slotsPerPage*fingerprintSlotSize && old[i] != 0; i += fingerprintSlotSize {
+			key := fingerprint(old[i+1 : i+fingerprintSlotSize])
+			half := 0
+			if key.hash()&t.pages != 0 {
+				half = 1
+			}
+			split[half].put(counts[half], key)
+			counts[half]++
 		}
-		var key fingerprint
-		copy(key[:], slotData[1:])
-		if err := next.insertNew(key); err != nil {
-			return fmt.Errorf("rehash deduplication cache: %w", err)
+		for half := range split {
+			if counts[0]+counts[1] == slotsPerPage || old[fingerprintPageSize-1] != 0 {
+				split[half][fingerprintPageSize-1] = 1
+			}
+			offset := (index + int64(half)*t.pages) * fingerprintPageSize
+			if _, err := t.file.WriteAt(split[half][:], offset); err != nil {
+				return fmt.Errorf("grow deduplication cache: %w", err)
+			}
 		}
 	}
-	t.base = next.base
-	t.capacity = next.capacity
-	t.count = next.count
+	t.pages *= 2
 	return nil
 }
 
@@ -247,5 +257,5 @@ func (s *fingerprintSet) Close() error {
 }
 
 func (t *diskFingerprintTable) closeAndRemove() error {
-	return errors.Join(t.file.Close(), os.Remove(t.path))
+	return errors.Join(t.file.Close(), os.Remove(t.file.Name()))
 }
