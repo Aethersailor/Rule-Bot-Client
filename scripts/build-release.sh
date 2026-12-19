@@ -5,8 +5,9 @@ if [ ! -f go.mod ] || [ ! -d scripts ] || [ ! -d deploy ]; then
   echo "build-release.sh must run from the repository root" >&2
   exit 2
 fi
-command -v jq >/dev/null 2>&1 || { echo 'jq is required to build release metadata' >&2; exit 2; }
-command -v zip >/dev/null 2>&1 || { echo 'zip is required to build Windows portable archives' >&2; exit 2; }
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=scripts/release-group.sh
+. "$SCRIPT_DIR/release-group.sh"
 
 VERSION=${VERSION:-$(git describe --tags --exact-match)}
 COMMIT=${COMMIT:-$(git rev-parse HEAD)}
@@ -21,12 +22,10 @@ case "$VERSION" in
     ;;
 esac
 
-rm -rf dist
-mkdir -p dist
-
 build_archive() {
   label=$1
   arch=$2
+  in_release_group "$arch" || return 0
   arm=${3:-}
   mips=${4:-}
   package="rule-bot-client_${VERSION}_linux_${label}"
@@ -40,12 +39,17 @@ build_archive() {
   cp deploy/systemd/rule-bot-client.service deploy/systemd/rule-bot-client-update.service deploy/systemd/rule-bot-client-update.timer "$root/systemd/"
   chmod 0755 "$root/rule-bot-client"
   chmod 0600 "$root/config.example.json"
+  case "$label" in
+    amd64|arm64) sh scripts/package-deb.sh "$label" "$root/rule-bot-client" "$VERSION" dist ;;
+    armv7) sh scripts/package-deb.sh armhf "$root/rule-bot-client" "$VERSION" dist ;;
+  esac
   tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
     -C dist -czf "dist/$package.tar.gz" "$package"
   rm -rf "$root"
 }
 
 build_windows_archive() {
+  in_release_group windows || return 0
   label=$1
   arch=$2
   package="rule-bot-client_${VERSION}_windows_${label}"
@@ -61,33 +65,30 @@ build_windows_archive() {
   rm -rf "$root"
 }
 
-build_archive amd64 amd64
-build_archive 386 386
-build_archive arm64 arm64
-build_archive armv7 arm 7
-build_archive armv6 arm 6
-build_archive armv5 arm 5
-build_archive mips-softfloat mips '' softfloat
-build_archive mipsle-softfloat mipsle '' softfloat
-build_archive mips-hardfloat mips '' hardfloat
-build_archive mipsle-hardfloat mipsle '' hardfloat
-build_archive mips64 mips64
-build_archive mips64le mips64le
-build_archive riscv64 riscv64
-
-build_windows_archive amd64 amd64
-build_windows_archive arm64 arm64
-
-for spec in amd64:amd64 arm64:arm64 armhf:armv7; do
-  deb_arch=${spec%%:*}
-  binary_label=${spec#*:}
-  archive="dist/rule-bot-client_${VERSION}_linux_${binary_label}.tar.gz"
-  work=$(mktemp -d)
-  tar -xzf "$archive" -C "$work"
-  binary=$(find "$work" -type f -name rule-bot-client -print -quit)
-  sh scripts/package-deb.sh "$deb_arch" "$binary" "$VERSION" "dist"
-  rm -rf "$work"
-done
+if [ "${1:-}" != --assemble ]; then
+  if in_release_group windows && ! command -v zip >/dev/null; then
+    echo 'zip is required to build Windows portable archives' >&2
+    exit 2
+  fi
+  rm -rf dist
+  mkdir -p dist
+  build_archive amd64 amd64
+  build_archive 386 386
+  build_archive arm64 arm64
+  build_archive armv7 arm 7
+  build_archive armv6 arm 6
+  build_archive armv5 arm 5
+  build_archive mips-softfloat mips '' softfloat
+  build_archive mipsle-softfloat mipsle '' softfloat
+  build_archive mips-hardfloat mips '' hardfloat
+  build_archive mipsle-hardfloat mipsle '' hardfloat
+  build_archive mips64 mips64
+  build_archive mips64le mips64le
+  build_archive riscv64 riscv64
+  build_windows_archive amd64 amd64
+  build_windows_archive arm64 arm64
+  [ "${RELEASE_GROUP:-all}" = all ] || exit 0
+fi
 
 entries=$(mktemp)
 trap 'rm -f "$entries"' EXIT
@@ -95,7 +96,8 @@ add_update_asset() {
   target=$1
   kind=$2
   file=$3
-  sha256=$(sha256sum "dist/$file" | awk '{print $1}')
+  sha256=$(sha256sum "dist/$file")
+  sha256=${sha256%% *}
   size=$(wc -c < "dist/$file" | tr -d ' ')
   printf '%s\t%s\t%s\t%s\t%s\n' "$target" "$kind" "$file" "$sha256" "$size" >> "$entries"
 }

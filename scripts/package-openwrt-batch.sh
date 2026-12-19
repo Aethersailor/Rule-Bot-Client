@@ -30,44 +30,70 @@ printf '%s  %s\n' "$sdk_sha256" "$WORK/sdk.tar.zst" | sha256sum -c -
 tar --zstd -xf "$WORK/sdk.tar.zst" -C "$WORK"
 SDK_DIR="$(find "$WORK" -maxdepth 1 -type d -name 'openwrt-sdk-*' -print -quit)"
 test -n "$SDK_DIR"
-(
-  cd "$SDK_DIR"
-  ./scripts/feeds update luci
-  make -C feeds/luci/modules/luci-base/src po2lmo CC=cc
-  install -D -m 0755 feeds/luci/modules/luci-base/src/po2lmo staging_dir/hostpkg/bin/po2lmo
-)
-cp -a "$SOURCE/openwrt/package/luci-app-rule-bot-client" "$SDK_DIR/package/luci-app-rule-bot-client"
-mkdir -p "$SDK_DIR/package/luci-app-rule-bot-client/src"
-printf '%s\n' 'CONFIG_PACKAGE_luci-app-rule-bot-client=y' >> "$SDK_DIR/.config"
+# The SDK pins the LuCI revision. Only the translation compiler is needed,
+# not a full feeds checkout and package-index generation.
+luci_revision="$(awk '$1 == "src-git" && $2 == "luci" { sub(/^.*\^/, "", $3); print $3; exit }' "$SDK_DIR/feeds.conf.default")"
+[[ "$luci_revision" =~ ^[a-f0-9]{40}$ ]]
+git init -q "$WORK/luci"
+git -C "$WORK/luci" fetch -q --no-tags --depth=1 https://github.com/openwrt/luci.git "$luci_revision"
+git -C "$WORK/luci" checkout -q FETCH_HEAD -- modules/luci-base/src
+make -C "$WORK/luci/modules/luci-base/src" po2lmo CC=cc
+install -D -m 0755 "$WORK/luci/modules/luci-base/src/po2lmo" "$SDK_DIR/staging_dir/hostpkg/bin/po2lmo"
+
+package=luci-app-rule-bot-client
+cp -a "$SOURCE/openwrt/package/$package" "$SDK_DIR/package/$package"
+printf '%s\n' "CONFIG_PACKAGE_$package=y" >> "$SDK_DIR/.config"
 make -C "$SDK_DIR" defconfig RULE_BOT_CLIENT_VERSION="$VERSION"
-test -x "$SDK_DIR/staging_dir/hostpkg/bin/po2lmo"
 python3 "$SCRIPT_DIR/openwrt-targets.py" packages "$MANAGER" > "$WORK/packages.tsv"
-while IFS=$'\t' read -r architecture variant; do
-  directory="$OUTPUT/$MANAGER-$architecture"
-  mkdir -p "$directory"
-  binaries=(rule-bot-client-openwrt)
+
+# Run only the native package target. Each invocation has its own source,
+# stamps, .provides, temporary files and output (APK names omit the arch).
+# The SDK's shared configuration, toolchain and host tools stay read-only.
+package_architecture() {
+  local architecture=$1 variant=$2 binary file
+  local root="$WORK/$architecture" directory="$OUTPUT/$MANAGER-$architecture"
+  local pkg="$root/package/$package"
+  mkdir -p "$root/package" "$root/tmp" "$directory"
+  cp -a "$SDK_DIR/package/$package" "$pkg"
+  mkdir -p "$pkg/src"
+  ln -s "$SDK_DIR/tmp/.packageauxvars" "$root/tmp/.packageauxvars"
+  local binaries=(rule-bot-client-openwrt)
   if [ ! -f "$SOURCE/cmd/rule-bot-client-openwrt/collector.go" ]; then
     binaries+=(rule-bot-client)
   fi
   for binary in "${binaries[@]}"; do
-    install -m 0755 "$BINARIES/$variant/$binary" "$SDK_DIR/package/luci-app-rule-bot-client/src/$binary"
+    install -m 0755 "$BINARIES/$variant/$binary" "$pkg/src/$binary"
   done
-  # Go already strips these static binaries. Preserve their ABI and
-  # build metadata; the SDK's target-specific strip tool cannot handle all ABIs.
-  make -C "$SDK_DIR" package/luci-app-rule-bot-client/clean \
-    RULE_BOT_CLIENT_VERSION="$VERSION" RULE_BOT_CLIENT_PACKAGE_ARCH="$architecture"
-  make -C "$SDK_DIR" package/luci-app-rule-bot-client/compile V=s \
-    RULE_BOT_CLIENT_VERSION="$VERSION" RULE_BOT_CLIENT_PACKAGE_ARCH="$architecture"
-  package="$(find "$SDK_DIR/bin" -type f -name "luci-app-rule-bot-client*.$MANAGER" -print -quit)"
-  test -n "$package"
-  cp "$package" "$directory/"
-  package_name="$(basename "$package")"
-  package_sha256="$(sha256sum "$package" | awk '{print $1}')"
-  package_size="$(wc -c < "$package")"
+
+  # Match the locale and package origin of a top-level SDK invocation.
+  LC_ALL=C PATH="$SDK_DIR/staging_dir/host/bin:$SDK_DIR/staging_dir/hostpkg/bin:$PATH" \
+    make -s -C "$pkg" prepare-package-install TOPDIR="$SDK_DIR" \
+      SOURCE="feeds/base/$package" PKG_BUILD_DIR="$root/build" OUTPUT_DIR="$root/out" \
+      STAMP_INSTALLED="$root/.installed" TMP_DIR="$root/tmp" PKG_INFO_DIR="$root/info" \
+      RULE_BOT_CLIENT_VERSION="$VERSION" RULE_BOT_CLIENT_PACKAGE_ARCH="$architecture" \
+      > "$root/build.log" 2>&1 || { cat "$root/build.log" >&2; return 1; }
+
+  local files=()
+  mapfile -t files < <(find "$root/out" -type f -name "$package*.$MANAGER")
+  if [ "${#files[@]}" -ne 1 ]; then
+    echo "Expected one $MANAGER package for $architecture, found ${#files[@]}" >&2
+    return 1
+  fi
+  file="${files[0]}"
+  cp "$file" "$directory/"
+  local package_sha256
+  package_sha256="$(sha256sum "$file" | awk '{print $1}')"
   jq -n --arg head_sha "$COMMIT" --arg workflow_run "${GITHUB_RUN_ID:-local}" \
     --arg manager "$MANAGER" --arg package_arch "$architecture" --arg variant "$variant" \
-    --arg package "$package_name" --arg sha256 "$package_sha256" --argjson size "$package_size" \
+    --arg package "${file##*/}" --arg sha256 "$package_sha256" --argjson size "$(stat -c %s "$file")" \
     --arg sdk_url "$base/$sdk" --arg sdk_sha256 "$sdk_sha256" \
     '{head_sha:$head_sha,workflow_run:$workflow_run,manager:$manager,package_arch:$package_arch,variant:$variant,package:$package,sha256:$sha256,size:$size,sdk_url:$sdk_url,sdk_sha256:$sdk_sha256}' \
     > "$directory/manifest.json"
-done < "$WORK/packages.tsv"
+  echo "Packaged $MANAGER $architecture ($variant)"
+}
+
+export -f package_architecture
+export MANAGER SOURCE BINARIES OUTPUT WORK SDK_DIR package base sdk sdk_sha256
+workers=$(nproc)
+if (( workers > 4 )); then workers=4; fi
+xargs -r -n 2 -P "$workers" bash -euo pipefail -c 'package_architecture "$@"' _ < "$WORK/packages.tsv"
