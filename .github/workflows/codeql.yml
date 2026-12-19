@@ -38,12 +38,19 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         persist-credentials: false
+    - name: Select compatible Go patch releases
+      if: matrix.language == 'go'
+      id: go-version
+      run: awk '$1 == "go" { print "version=~" $2 }' go.mod >> "$GITHUB_OUTPUT"
     - name: Set up Go
       if: matrix.language == 'go'
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
       with:
-        go-version-file: go.mod
-        cache: false
+        go-version: ${{ steps.go-version.outputs.version }}
+        cache: true
+        cache-dependency-path: |
+          go.mod
+          go.sum
     - name: Initialize CodeQL
       uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
       with:
@@ -52,10 +59,15 @@ jobs:
         queries: security-and-quality
     - name: Build all Go platform sources for analysis
       if: matrix.language == 'go'
-      working-directory: .
+      env:
+        CGO_ENABLED: '0'
+        GOARCH: amd64
       run: |
+        # CodeQL traces each go build even when Go reuses compiled packages.
+        # Skip compiler optimizations and debug data for these analysis-only builds.
         for target in linux windows freebsd; do
-          CGO_ENABLED=0 GOOS="$target" GOARCH=amd64 go build -a -mod=readonly ./...
+          echo "Building $target/$GOARCH"
+          GOOS="$target" go build -mod=readonly -gcflags='all=-N -l -dwarf=false' ./...
         done
     - name: Upload CodeQL results
       uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
